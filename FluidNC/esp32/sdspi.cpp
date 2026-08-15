@@ -113,8 +113,15 @@ bool sd_init_slot(uint32_t freq_hz, pinnum_t cs_pin, pinnum_t cd_pin, pinnum_t w
     err = sdspi_host_init_device(&slot_config, &(host_config.slot));
     CHECK_EXECUTE_RESULT(err, "slot init failed");
 
+#if !CONFIG_IDF_TARGET_ESP32P4
+    // TODO: P4's SDMMC peripheral register layout has no clock.phase_dout/
+    // phase_din fields (see soc/esp32p4/.../sdmmc_struct.h) -- its timing
+    // adjustment mechanism is different and hasn't been ported. Skipping
+    // this may or may not matter for SPI-mode SD access; revisit if SD
+    // reads/writes are unreliable on P4.
     SDMMC.clock.phase_dout = 1;
     SDMMC.clock.phase_din  = 6;
+#endif
 
     return true;
 

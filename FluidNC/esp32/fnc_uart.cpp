@@ -10,6 +10,12 @@
 #include "freertos/task.h"
 #include "freertos/semphr.h"
 
+#if CONFIG_IDF_TARGET_ESP32P4
+// P4 has no APB clock domain for UART; PLL_F80M is its equivalent default
+// UART source clock (see soc/esp32p4/include/soc/clk_tree_defs.h).
+#    define UART_SCLK_APB UART_SCLK_PLL_F80M
+#endif
+
 const int PINNUM_MAX                        = 64;
 bool      events_enabled[UART_NUM_MAX]      = { false };
 InputPin* objects[UART_NUM_MAX][PINNUM_MAX] = { nullptr };

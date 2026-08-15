@@ -21,6 +21,10 @@
 #    include <esp32s3/rom/gpio.h>
 #elif CONFIG_IDF_TARGET_ESP32C3
 #    include <esp32c3/rom/gpio.h>
+#elif CONFIG_IDF_TARGET_ESP32P4
+// P4 has no <esp32p4/rom/gpio.h> with gpio_matrix_out(); use the portable
+// esp_rom_gpio_connect_out_signal() below instead (see PwmPin::~PwmPin()).
+#    include <esp_rom_gpio.h>
 #else
 #    error Target CONFIG_IDF_TARGET is not supported
 #endif
@@ -149,6 +153,16 @@ void IRAM_ATTR PwmPin::setDuty(uint32_t duty) {
     // ledc_set_duty(speedmode, ledc_channel_t(c), duty);
     // This does:
 
+#if CONFIG_IDF_TARGET_ESP32P4
+    // TODO: the direct LEDC register poke below (ch.duty.duty,
+    // ch.conf0.low_speed_update, ...) targets the register layout used by
+    // ESP32/S2/S3/C3. On P4 chn_duty/chn_conf0 are laid out differently
+    // (e.g. "para_up" instead of "low_speed_update"; see soc/esp32p4/.../
+    // ledc_struct.h), and this hasn't been ported yet. Fall back to the
+    // portable (non-ISR-safe) driver call for now.
+    ledc_set_duty(speedmode, ledc_channel_t(c), duty);
+    ledc_update_duty(speedmode, ledc_channel_t(c));
+#else
     auto& ch = LEDC.channel_group[speedmode].channel[c];
 
     // These can be ignored because they should have been set by initial set_duty / update_duty (ctor):
@@ -165,6 +179,7 @@ void IRAM_ATTR PwmPin::setDuty(uint32_t duty) {
     ch.conf1.duty_start = on;
     // -> ledc_ls_channel_update(speed_mode, channel); // Doesn't seem to hurt for high speed channels.
     ch.conf0.low_speed_update = 1;
+#endif
 
     // log_debug("Setting duty to " << duty);
 }
@@ -172,5 +187,9 @@ void IRAM_ATTR PwmPin::setDuty(uint32_t duty) {
 PwmPin::~PwmPin() {
     // XXX we need to release the channel so it can be reused by later calls to pwmInit
 #define MATRIX_DETACH_OUT_SIG 0x100
+#if CONFIG_IDF_TARGET_ESP32P4
+    esp_rom_gpio_connect_out_signal(_gpio, MATRIX_DETACH_OUT_SIG, false, false);
+#else
     gpio_matrix_out(_gpio, MATRIX_DETACH_OUT_SIG, false, false);
+#endif
 }
