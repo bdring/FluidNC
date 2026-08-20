@@ -9,11 +9,11 @@
 #define MAX_N_UARTS SOC_UART_NUM
 #define MAX_N_I2C SOC_I2C_NUM
 
-// TODO: the Waveshare ESP32-P4-ETH board uses the P4's on-chip EMAC/RMII
-// PHY, not an SPI-attached PHY like W5500. Machine/EthPhy.h currently only
-// supports SPI-attached PHYs (see the comment there), so Ethernet is not
-// wired up yet. Leave MAX_N_ETH at 0 until RMII support is added.
-#define MAX_N_ETH 0
+// The Waveshare ESP32-P4-ETH board uses the P4's on-chip EMAC/RMII PHY
+// (an IP101GR), not an SPI-attached PHY like W5500 -- see Machine/EthPhy.h
+// for the RMII support added there and esp32p4/RmiiEthPins.h for this
+// board's specific pin wiring.
+#define MAX_N_ETH 1
 
 // TODO: bring up native USB (OTG2.0 HS) console/CDC once the board's actual
 // console wiring is confirmed. For initial bring-up, Console.cpp uses plain
