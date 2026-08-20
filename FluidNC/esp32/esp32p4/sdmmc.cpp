@@ -174,13 +174,8 @@ static void sd_vdd_off() {
 bool sd_init_slot(uint32_t freq_hz, pinnum_t cs_pin, pinnum_t cd_pin, pinnum_t wp_pin) {
     esp_err_t err;
 
-    // TODO: temporarily verbose (was ESP_LOG_NONE) while chasing a
-    // second-access ESP_ERR_TIMEOUT from sdmmc_card_init() -- revert once
-    // that's diagnosed.
-    esp_log_level_set("sdmmc_sd", ESP_LOG_VERBOSE);
-    esp_log_level_set("sdmmc_common", ESP_LOG_VERBOSE);
-    esp_log_level_set("sdmmc_req", ESP_LOG_VERBOSE);
-    esp_log_level_set("sdmmc_init", ESP_LOG_VERBOSE);
+    esp_log_level_set("sdmmc_sd", ESP_LOG_NONE);
+    esp_log_level_set("sdmmc_common", ESP_LOG_NONE);
 
     sd_vdd_gpio_init();
 
@@ -216,9 +211,28 @@ cleanup:
     return false;
 }
 
+// Whether the card is currently (successfully) mounted. Unlike the SPI-mode
+// driver, we don't attempt to support hot-plugging: this board's slot has no
+// usable card-detect signal (its socket's CD switch pin isn't wired to any
+// GPIO -- confirmed against the schematic) and is physically awkward to
+// reach anyway, so there's no real hot-plug use case to support even if we
+// could detect it. Given that, sd_mount()/sd_unmount() being called around
+// every /sd/ access (see FluidPath.cpp, shared with the SPI-mode boards
+// where that's the only way to notice a card coming and going) doesn't buy
+// us anything here -- it's just repeated, unnecessary work and the thing
+// that made the bus-width/power-cycle issues above worth chasing in the
+// first place. So: do the real mount once, then make sd_mount() a cheap
+// success no-op and sd_unmount() do nothing, leaving the card mounted for
+// the life of the session.
+static bool s_mounted = false;
+
 // adapted from vfs_fat_sdmmc.c:esp_vfs_fat_sdmmc_mount()
 // cppcheck-suppress unusedFunction
 std::error_code sd_mount(uint32_t max_files) {
+    if (s_mounted) {
+        return {};
+    }
+
     log_verbose("Mount_sd");
     esp_err_t err;
 
@@ -281,6 +295,7 @@ std::error_code sd_mount(uint32_t max_files) {
     err = mount_to_vfs_fat(max_files, card, pdrv, base_path);
     CHECK_EXECUTE_RESULT(err, "mount_to_vfs failed");
 
+    s_mounted = true;
     return {};
 cleanup:
     free(card);
@@ -289,32 +304,25 @@ cleanup:
     return esp_error::make_error_code(err);
 }
 
+// Deliberately does nothing -- see s_mounted's comment. The card stays
+// mounted and powered for the life of the session once sd_mount() has
+// succeeded once; sd_deinit_slot() (not normally called during operation,
+// only at a real shutdown) is the actual teardown path.
 // cppcheck-suppress unusedFunction
-void sd_unmount() {
-    BYTE pdrv = ff_diskio_get_pdrv_card(card);
-    if (pdrv != 0xff) {
-        // unmount
-        const char drv[3] = { (char)('0' + pdrv), ':', 0 };
-        f_mount(NULL, drv, 0);
-
-        esp_vfs_fat_unregister_path(base_path);
-
-        // release SD driver
-        ff_diskio_unregister(pdrv);
-
-        free(card);
-        card = NULL;
-    }
-    // Unconditional: harmless if the card was never successfully powered on
-    // (e.g. sd_mount() already turned it back off on failure), and this is
-    // the only path that runs on every sd_mount()/sd_unmount() pair. Slot
-    // itself stays initialized -- only the card's power and the host's bus
-    // width get reset per mount, see sd_mount().
-    sd_vdd_off();
-}
+void sd_unmount() {}
 
 // cppcheck-suppress unusedFunction
 void sd_deinit_slot() {
+    s_mounted = false;
+    BYTE pdrv = ff_diskio_get_pdrv_card(card);
+    if (pdrv != 0xff) {
+        const char drv[3] = { (char)('0' + pdrv), ':', 0 };
+        f_mount(NULL, drv, 0);
+        esp_vfs_fat_unregister_path(base_path);
+        ff_diskio_unregister(pdrv);
+        free(card);
+        card = NULL;
+    }
     sdmmc_host_deinit_slot(host_config.slot);
     if (pwr_ctrl_handle) {
         sd_pwr_ctrl_del_on_chip_ldo(pwr_ctrl_handle);
