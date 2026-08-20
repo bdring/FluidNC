@@ -53,10 +53,16 @@ static constexpr gpio_num_t SD_PIN_D3  = GPIO_NUM_42;
 static constexpr int SD_LDO_CHAN_ID = 4;
 
 // Separately, GPIO45 gates the card slot's VDD through a P-channel MOSFET
-// high-side switch -- gate pulled high (off) by default, driven low by us
-// to turn the card on. This is distinct from (and in addition to) the
-// LDO_VO4 rail above, which powers the P4's own SDMMC IO pins, not the
-// card's supply pin.
+// high-side switch. The gate sits on a 10K/10K divider from 3V3, so when
+// GPIO45 is left floating (its power-on-reset state is high-Z input) the
+// gate sees ~1.65V against a 3.3V source -- Vgs ~= -1.65V, past the FET's
+// ~-1V threshold -- so the switch is ON BY DEFAULT until firmware actively
+// drives GPIO45 high to match the source and turn it off. Active low, in
+// other words, but with "unconfigured" meaning on, not off: we must drive
+// it high at least once before relying on "off" as a resting state (see
+// sd_vdd_enable() below, which does this before switching back on). This
+// is distinct from (and in addition to) the LDO_VO4 rail above, which
+// powers the P4's own SDMMC IO pins, not the card's supply pin.
 static constexpr gpio_num_t SD_PIN_VDD_EN     = GPIO_NUM_45;
 static constexpr int        SD_VDD_EN_ACTIVE  = 0;  // active low (P-FET gate)
 static constexpr int32_t    SD_VDD_SETTLE_US  = 10000;  // let VDD ramp up before talking to the card
@@ -127,7 +133,11 @@ static void sd_vdd_enable() {
     conf.pull_down_en   = GPIO_PULLDOWN_DISABLE;
     conf.intr_type      = GPIO_INTR_DISABLE;
     gpio_config(&conf);
-    gpio_set_level(SD_PIN_VDD_EN, !SD_VDD_EN_ACTIVE);  // start deasserted (safe default)
+    // Explicitly deassert first: unlike a typical pull-up-to-off gate, this
+    // one defaults ON while floating (see the comment on SD_PIN_VDD_EN), so
+    // this isn't a no-op -- it's what actually turns a default-on switch off
+    // before we turn it back on in a controlled way.
+    gpio_set_level(SD_PIN_VDD_EN, !SD_VDD_EN_ACTIVE);
     gpio_set_level(SD_PIN_VDD_EN, SD_VDD_EN_ACTIVE);   // switch card VDD on
     delay_us(SD_VDD_SETTLE_US);
 }
