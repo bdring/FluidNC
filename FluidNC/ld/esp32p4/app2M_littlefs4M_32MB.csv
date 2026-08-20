@@ -1,0 +1,13 @@
+# Name,   Type, SubType, Offset,  Size, Flags
+# For the Waveshare ESP32-P4-ETH board (32MB flash). Same shape as
+# esp32s3/app3M_spiffs1M_8MB.csv (nvs/otadata/app0/app1/littlefs) rather
+# than a bare single-app table: PlatformIO's Arduino-framework build
+# unconditionally injects boot_app0.bin at 0xe000 (via FLASH_EXTRA_IMAGES)
+# regardless of whether an otadata partition exists, so a real otadata slot
+# there is required to avoid it clobbering nvs/phy_init. Not using OTA
+# updates yet, but this is the layout the tooling actually expects.
+nvs,      data, nvs,     0x9000,  0x5000,
+otadata,  data, ota,     0xe000,  0x2000,
+app0,     app,  ota_0,   0x10000, 0x200000,
+app1,     app,  ota_1,   0x210000,0x200000,
+littlefs, data, spiffs,  0x410000,0x400000,
