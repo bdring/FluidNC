@@ -25,7 +25,14 @@ namespace WebUI {
         { "Ethernet", NetworkTypeEthernet },
     };
 
-    NetworkType networkType() { return _network_type ? NetworkType(_network_type->get()) : NetworkTypeWiFi; }
+    NetworkType networkType() {
+#ifdef FLUIDNC_NO_WIFI_RADIO
+        NetworkType fallback = NetworkTypeEthernet;
+#else
+        NetworkType fallback = NetworkTypeWiFi;
+#endif
+        return _network_type ? NetworkType(_network_type->get()) : fallback;
+    }
 
     bool networkEnabled() {
         switch (networkType()) {
@@ -74,7 +81,23 @@ namespace WebUI {
         NetSettingsModule(const char* name) : Module(name) {}
         void init() override {
             _hostname     = new HostnameSetting("Hostname", "ESP112", "Hostname", "fluidnc");
-            _network_type = new EnumSetting("Network type", WEBSET, WA, NULL, "network/type", NetworkTypeWiFi, &networkTypeOptions);
+            // FLUIDNC_NO_WIFI_RADIO is set by build environments for boards
+            // that are known to have zero WiFi hardware (e.g. the Waveshare
+            // ESP32-P4-ETH's env:eth_p4 -- P4 has no built-in radio and needs
+            // an ESP32-C6 companion chip over ESP-Hosted/SDIO for WiFi, which
+            // this board doesn't have). Defaulting to WiFi there isn't just
+            // useless, it's actively harmful: WiFiConfig's default WiFi mode
+            // (STA>AP fallback) means a fresh NVS tries StartSTA() at every
+            // boot until $network/type is set to Ethernet, and on P4 that
+            // drives ESP-Hosted's SDIO transport probing for a companion
+            // chip that isn't there -- which was observed to corrupt the SD
+            // card's own (unrelated) SDMMC peripheral state in the process.
+#ifdef FLUIDNC_NO_WIFI_RADIO
+            auto defaultNetworkType = NetworkTypeEthernet;
+#else
+            auto defaultNetworkType = NetworkTypeWiFi;
+#endif
+            _network_type = new EnumSetting("Network type", WEBSET, WA, NULL, "network/type", defaultNetworkType, &networkTypeOptions);
         }
     };
 
