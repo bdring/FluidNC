@@ -1,0 +1,244 @@
+// Copyright (c) 2026 Mitch Bradley
+// Use of this source code is governed by a GPLv3 license that can be found in the LICENSE file.
+
+// SD card driver for boards whose TF/microSD slot is wired to the ESP32-P4's
+// SDMMC peripheral (native 4-bit SD bus: CLK/CMD/D0-D3) instead of SPI mode
+// -- e.g. the Waveshare ESP32-P4-ETH, whose docs say the slot uses "SDIO 3.0
+// interface protocol". This replaces esp32/sdspi.cpp for P4 (excluded from
+// the P4 build_src_filter in platformio.ini) rather than extending it,
+// since the two peripherals don't share an API shape (SPI has a chip-select
+// and shares a bus with other devices; SDMMC doesn't). Same public
+// interface (Driver/sdspi.h) so Machine/SDCard.cpp doesn't need to change,
+// but cs_pin/cd_pin/wp_pin are unused here -- SDMMC has no chip-select, and
+// this board's slot has no card-detect/write-protect lines broken out.
+//
+// TODO: pins/config below are hardcoded, not yet wired to Configuration
+// (deliberately, for initial bring-up -- see conversation). Revisit once
+// the config side is designed.
+
+#include <esp_log.h>
+#undef CONFIG_LOG_MAXIMUM_LEVEL
+#define CONFIG_LOG_MAXIMUM_LEVEL CORE_DEBUG_LEVEL
+
+#include <vfs_api.h>
+#include <esp_vfs_fat.h>
+#include <diskio_impl.h>
+#include <diskio_sdmmc.h>
+#include <ff.h>
+#include <sdmmc_cmd.h>
+#include <driver/sdmmc_host.h>
+#include <sd_pwr_ctrl_by_on_chip_ldo.h>
+#include <esp_error.hpp>
+
+#include "Driver/sdspi.h"
+#include "Config.h"
+
+// TODO: confirm against the real board once pins are double-checked -- these
+// match Espressif's own SDMMC_SLOT_CONFIG_DEFAULT() for ESP32-P4 (see
+// esp_driver_sdmmc/include/driver/sdmmc_default_configs.h), the Waveshare
+// ESP32-P4-Platform repo's SDMMC example Kconfig defaults for
+// IDF_TARGET_ESP32P4, and a direct look at the Waveshare ESP32-P4-ETH
+// schematic's "MicroSD Card" block (net names ESP_LDO_VO4, GPIO39-GPIO45),
+// which all agree.
+static constexpr gpio_num_t SD_PIN_CLK = GPIO_NUM_43;
+static constexpr gpio_num_t SD_PIN_CMD = GPIO_NUM_44;
+static constexpr gpio_num_t SD_PIN_D0  = GPIO_NUM_39;
+static constexpr gpio_num_t SD_PIN_D1  = GPIO_NUM_40;
+static constexpr gpio_num_t SD_PIN_D2  = GPIO_NUM_41;
+static constexpr gpio_num_t SD_PIN_D3  = GPIO_NUM_42;
+
+// The GPIOs above are on the P4's LDO_VO4 rail, which must be powered up
+// via the on-chip LDO power-control driver before the SDMMC peripheral can
+// use them -- see sd_pwr_ctrl_by_on_chip_ldo.h. This isn't optional wiring
+// choice; it's how the P4 itself supplies these specific IOs.
+static constexpr int SD_LDO_CHAN_ID = 4;
+
+#define CHECK_EXECUTE_RESULT(err, str)                                                                                                     \
+    do {                                                                                                                                   \
+        if ((err) != ESP_OK) {                                                                                                             \
+            log_error(str << " code " << to_hex(err));                                                                                     \
+            goto cleanup;                                                                                                                  \
+        }                                                                                                                                  \
+    } while (0)
+
+static esp_err_t mount_to_vfs_fat(uint32_t max_files, sdmmc_card_t* card, uint8_t pdrv, const char* base_path) {
+    FATFS*    fs = NULL;
+    esp_err_t err;
+    ff_diskio_register_sdmmc(pdrv, card);
+
+    // Drive names are "0:", "1:", etc.
+    const char drv[3] = { (char)('0' + pdrv), ':', 0 };
+
+    FRESULT res;
+
+    // connect FATFS to VFS
+    err = esp_vfs_fat_register(base_path, drv, max_files, &fs);
+    if (err == ESP_ERR_INVALID_STATE) {
+        // it's okay, already registered with VFS
+    } else if (err != ESP_OK) {
+        goto fail;
+    }
+
+    // Try to mount partition
+    res = f_mount(fs, drv, 1);
+    if (res != FR_OK) {
+        err = ESP_FAIL;
+        goto fail;
+    }
+    return ESP_OK;
+
+fail:
+    if (fs) {
+        f_mount(NULL, drv, 0);
+    }
+    esp_vfs_fat_unregister_path(base_path);
+    ff_diskio_unregister(pdrv);
+    return err;
+}
+
+sdmmc_host_t host_config = SDMMC_HOST_DEFAULT();
+
+sdmmc_card_t* card      = NULL;
+const char*   base_path = "/sd";
+
+static sd_pwr_ctrl_handle_t pwr_ctrl_handle = NULL;
+
+static void call_host_deinit(const sdmmc_host_t* host_config) {
+    if (host_config->flags & SDMMC_HOST_FLAG_DEINIT_ARG) {
+        host_config->deinit_p(host_config->slot);
+    } else {
+        host_config->deinit();
+    }
+}
+
+// cppcheck-suppress unusedFunction
+bool sd_init_slot(uint32_t freq_hz, pinnum_t cs_pin, pinnum_t cd_pin, pinnum_t wp_pin) {
+    esp_err_t err;
+
+    esp_log_level_set("sdmmc_sd", ESP_LOG_NONE);
+    esp_log_level_set("sdmmc_common", ESP_LOG_NONE);
+
+    bool pwr_ctrl_inited = false;
+    bool host_inited     = false;
+
+    sd_pwr_ctrl_ldo_config_t ldo_config = { .ldo_chan_id = SD_LDO_CHAN_ID };
+
+    sdmmc_slot_config_t slot_config = SDMMC_SLOT_CONFIG_DEFAULT();
+    slot_config.clk                 = SD_PIN_CLK;
+    slot_config.cmd                 = SD_PIN_CMD;
+    slot_config.d0                  = SD_PIN_D0;
+    slot_config.d1                  = SD_PIN_D1;
+    slot_config.d2                  = SD_PIN_D2;
+    slot_config.d3                  = SD_PIN_D3;
+    slot_config.width               = 4;
+    // The internal pullups are not sufficient for reliable operation --
+    // this board's slot is expected to have real pullups on the bus -- but
+    // enabling them too doesn't hurt.
+    slot_config.flags |= SDMMC_SLOT_FLAG_INTERNAL_PULLUP;
+
+    host_config.max_freq_khz = freq_hz / 1000;
+
+    err = sd_pwr_ctrl_new_on_chip_ldo(&ldo_config, &pwr_ctrl_handle);
+    CHECK_EXECUTE_RESULT(err, "SD card LDO power control init failed");
+    pwr_ctrl_inited              = true;
+    host_config.pwr_ctrl_handle = pwr_ctrl_handle;
+
+    err = host_config.init();
+    CHECK_EXECUTE_RESULT(err, "host init failed");
+    host_inited = true;
+
+    err = sdmmc_host_init_slot(host_config.slot, &slot_config);
+    CHECK_EXECUTE_RESULT(err, "slot init failed");
+
+    return true;
+
+cleanup:
+    if (host_inited) {
+        call_host_deinit(&host_config);
+    }
+    if (pwr_ctrl_inited) {
+        sd_pwr_ctrl_del_on_chip_ldo(pwr_ctrl_handle);
+        pwr_ctrl_handle = NULL;
+    }
+    return false;
+}
+
+// adapted from vfs_fat_sdmmc.c:esp_vfs_fat_sdmmc_mount()
+// cppcheck-suppress unusedFunction
+std::error_code sd_mount(uint32_t max_files) {
+    log_verbose("Mount_sd");
+    esp_err_t err;
+
+    if ((err = host_config.set_card_clk(host_config.slot, host_config.max_freq_khz)) != ESP_OK) {
+        log_debug("sdmmc_host_set_card_clk failed");
+        return esp_error::make_error_code(err);
+    }
+
+    // mount_prepare_mem() ... minus the strdup of base_path
+    // Search for a free drive slot
+    BYTE pdrv = FF_DRV_NOT_USED;
+    if ((err = ff_diskio_get_drive(&pdrv)) != ESP_OK) {
+        log_debug("ff_diskio_get_drive failed");
+        return esp_error::make_error_code(err);
+    }
+    if (pdrv == FF_DRV_NOT_USED) {
+        log_debug("the maximum count of volumes is already mounted");
+        return esp_error::make_error_code(ESP_FAIL);
+    }
+    // pdrv is now the index of the unused drive slot
+
+    // not using ff_memalloc here, as allocation in internal RAM is preferred
+    card = static_cast<sdmmc_card_t*>(malloc(sizeof(sdmmc_card_t)));
+    if (card == NULL) {
+        log_debug("could not allocate new sdmmc_card_t");
+        return esp_error::make_error_code(ESP_ERR_NO_MEM);
+    }
+    // /mount_prepare_mem()
+
+    // probe and initialize card
+    err = sdmmc_card_init(&host_config, card);
+    if (err != ESP_OK) {
+        // Some cards fail the first time after they are inserted, but then succeed,
+        // so we retry this step once.
+        err = sdmmc_card_init(&host_config, card);
+    }
+    CHECK_EXECUTE_RESULT(err, "sdmmc_card_init failed");
+
+    err = mount_to_vfs_fat(max_files, card, pdrv, base_path);
+    CHECK_EXECUTE_RESULT(err, "mount_to_vfs failed");
+
+    return {};
+cleanup:
+    free(card);
+    card = NULL;
+    return esp_error::make_error_code(err);
+}
+
+// cppcheck-suppress unusedFunction
+void sd_unmount() {
+    BYTE pdrv = ff_diskio_get_pdrv_card(card);
+    if (pdrv == 0xff) {
+        return;
+    }
+
+    // unmount
+    const char drv[3] = { (char)('0' + pdrv), ':', 0 };
+    f_mount(NULL, drv, 0);
+
+    esp_vfs_fat_unregister_path(base_path);
+
+    // release SD driver
+    ff_diskio_unregister(pdrv);
+
+    free(card);
+    card = NULL;
+}
+
+// cppcheck-suppress unusedFunction
+void sd_deinit_slot() {
+    call_host_deinit(&host_config);
+    if (pwr_ctrl_handle) {
+        sd_pwr_ctrl_del_on_chip_ldo(pwr_ctrl_handle);
+        pwr_ctrl_handle = NULL;
+    }
+}
