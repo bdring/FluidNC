@@ -60,7 +60,8 @@ static constexpr int SD_LDO_CHAN_ID = 4;
 // drives GPIO45 high to match the source and turn it off. Active low, in
 // other words, but with "unconfigured" meaning on, not off: we must drive
 // it high at least once before relying on "off" as a resting state (see
-// sd_vdd_enable() below, which does this before switching back on). This
+// sd_vdd_gpio_init() below, which does this once, and sd_vdd_on()/
+// sd_vdd_off(), which then toggle it around every mount). This
 // is distinct from (and in addition to) the LDO_VO4 rail above, which
 // powers the P4's own SDMMC IO pins, not the card's supply pin.
 static constexpr gpio_num_t SD_PIN_VDD_EN     = GPIO_NUM_45;
@@ -125,24 +126,34 @@ static void call_host_deinit(const sdmmc_host_t* host_config) {
     }
 }
 
-static void sd_vdd_enable() {
+// One-time setup: claim the pin and leave the switch off. Not a no-op --
+// unlike a typical pull-up-to-off gate, this one defaults ON while floating
+// (see the comment on SD_PIN_VDD_EN), so this is what actually turns a
+// default-on switch off for the first time, before sd_vdd_on() ever runs.
+static void sd_vdd_gpio_init() {
     gpio_config_t conf = {};
-    conf.pin_bit_mask   = 1ULL << SD_PIN_VDD_EN;
-    conf.mode           = GPIO_MODE_OUTPUT;
-    conf.pull_up_en     = GPIO_PULLUP_DISABLE;
-    conf.pull_down_en   = GPIO_PULLDOWN_DISABLE;
-    conf.intr_type      = GPIO_INTR_DISABLE;
+    conf.pin_bit_mask = 1ULL << SD_PIN_VDD_EN;
+    conf.mode         = GPIO_MODE_OUTPUT;
+    conf.pull_up_en   = GPIO_PULLUP_DISABLE;
+    conf.pull_down_en = GPIO_PULLDOWN_DISABLE;
+    conf.intr_type    = GPIO_INTR_DISABLE;
     gpio_config(&conf);
-    // Explicitly deassert first: unlike a typical pull-up-to-off gate, this
-    // one defaults ON while floating (see the comment on SD_PIN_VDD_EN), so
-    // this isn't a no-op -- it's what actually turns a default-on switch off
-    // before we turn it back on in a controlled way.
     gpio_set_level(SD_PIN_VDD_EN, !SD_VDD_EN_ACTIVE);
-    gpio_set_level(SD_PIN_VDD_EN, SD_VDD_EN_ACTIVE);   // switch card VDD on
+}
+
+// Power-cycled around every sd_mount()/sd_unmount() pair (not just once at
+// sd_init_slot()/sd_deinit_slot() time): a card that ends up wedged --
+// e.g. by falling back into SPI-mode command interpretation because of a
+// D3 glitch, a documented SD/MMC failure mode whose only recovery is a
+// real power cycle -- would otherwise stay wedged for the life of the
+// session after the first bad transaction, instead of just until the next
+// file access.
+static void sd_vdd_on() {
+    gpio_set_level(SD_PIN_VDD_EN, SD_VDD_EN_ACTIVE);
     delay_us(SD_VDD_SETTLE_US);
 }
 
-static void sd_vdd_disable() {
+static void sd_vdd_off() {
     gpio_set_level(SD_PIN_VDD_EN, !SD_VDD_EN_ACTIVE);
 }
 
@@ -153,7 +164,7 @@ bool sd_init_slot(uint32_t freq_hz, pinnum_t cs_pin, pinnum_t cd_pin, pinnum_t w
     esp_log_level_set("sdmmc_sd", ESP_LOG_NONE);
     esp_log_level_set("sdmmc_common", ESP_LOG_NONE);
 
-    sd_vdd_enable();
+    sd_vdd_gpio_init();
 
     bool pwr_ctrl_inited = false;
     bool host_inited     = false;
@@ -197,7 +208,6 @@ cleanup:
         sd_pwr_ctrl_del_on_chip_ldo(pwr_ctrl_handle);
         pwr_ctrl_handle = NULL;
     }
-    sd_vdd_disable();
     return false;
 }
 
@@ -207,8 +217,14 @@ std::error_code sd_mount(uint32_t max_files) {
     log_verbose("Mount_sd");
     esp_err_t err;
 
+    // Power-cycle the card for every mount, not just once at boot -- see
+    // sd_vdd_on()'s comment. sd_vdd_off() below on every exit path mirrors
+    // this: the card is only ever powered while actually mounted.
+    sd_vdd_on();
+
     if ((err = host_config.set_card_clk(host_config.slot, host_config.max_freq_khz)) != ESP_OK) {
         log_debug("sdmmc_host_set_card_clk failed");
+        sd_vdd_off();
         return esp_error::make_error_code(err);
     }
 
@@ -217,10 +233,12 @@ std::error_code sd_mount(uint32_t max_files) {
     BYTE pdrv = FF_DRV_NOT_USED;
     if ((err = ff_diskio_get_drive(&pdrv)) != ESP_OK) {
         log_debug("ff_diskio_get_drive failed");
+        sd_vdd_off();
         return esp_error::make_error_code(err);
     }
     if (pdrv == FF_DRV_NOT_USED) {
         log_debug("the maximum count of volumes is already mounted");
+        sd_vdd_off();
         return esp_error::make_error_code(ESP_FAIL);
     }
     // pdrv is now the index of the unused drive slot
@@ -229,6 +247,7 @@ std::error_code sd_mount(uint32_t max_files) {
     card = static_cast<sdmmc_card_t*>(malloc(sizeof(sdmmc_card_t)));
     if (card == NULL) {
         log_debug("could not allocate new sdmmc_card_t");
+        sd_vdd_off();
         return esp_error::make_error_code(ESP_ERR_NO_MEM);
     }
     // /mount_prepare_mem()
@@ -249,27 +268,30 @@ std::error_code sd_mount(uint32_t max_files) {
 cleanup:
     free(card);
     card = NULL;
+    sd_vdd_off();
     return esp_error::make_error_code(err);
 }
 
 // cppcheck-suppress unusedFunction
 void sd_unmount() {
     BYTE pdrv = ff_diskio_get_pdrv_card(card);
-    if (pdrv == 0xff) {
-        return;
+    if (pdrv != 0xff) {
+        // unmount
+        const char drv[3] = { (char)('0' + pdrv), ':', 0 };
+        f_mount(NULL, drv, 0);
+
+        esp_vfs_fat_unregister_path(base_path);
+
+        // release SD driver
+        ff_diskio_unregister(pdrv);
+
+        free(card);
+        card = NULL;
     }
-
-    // unmount
-    const char drv[3] = { (char)('0' + pdrv), ':', 0 };
-    f_mount(NULL, drv, 0);
-
-    esp_vfs_fat_unregister_path(base_path);
-
-    // release SD driver
-    ff_diskio_unregister(pdrv);
-
-    free(card);
-    card = NULL;
+    // Unconditional: harmless if the card was never successfully powered on
+    // (e.g. sd_mount() already turned it back off on failure), and this is
+    // the only path that runs on every sd_mount()/sd_unmount() pair.
+    sd_vdd_off();
 }
 
 // cppcheck-suppress unusedFunction
@@ -279,5 +301,5 @@ void sd_deinit_slot() {
         sd_pwr_ctrl_del_on_chip_ldo(pwr_ctrl_handle);
         pwr_ctrl_handle = NULL;
     }
-    sd_vdd_disable();
+    sd_vdd_off();
 }
