@@ -6,8 +6,20 @@
 # regardless of whether an otadata partition exists, so a real otadata slot
 # there is required to avoid it clobbering nvs/phy_init. Not using OTA
 # updates yet, but this is the layout the tooling actually expects.
-nvs,      data, nvs,     0x9000,  0x5000,
-otadata,  data, ota,     0xe000,  0x2000,
-app0,     app,  ota_0,   0x10000, 0x300000,
-app1,     app,  ota_1,   0x310000,0x300000,
-littlefs, data, spiffs,  0x610000,0x400000,
+#
+# coredump: on classic ESP32, FluidNC stubs out ESP-IDF's real coredump-to-
+# flash routines (see esp32/coredump.c, excluded from every chip's build
+# via platformio.ini) with a minimal RTC_NOINIT-backed backtrace-only
+# capture, specifically because a real coredump partition wasn't
+# affordable on that flash budget. 32MB makes that tradeoff unnecessary
+# here, so this table has a real coredump partition and the precompiled
+# Arduino/ESP-IDF libs' actual esp_core_dump_to_flash() (already enabled
+# there -- that's what was producing "No core dump partition found!"
+# before this existed) can write full ELF-format dumps, analyzable with
+# the idf.py coredump-info / esp-coredump tooling.
+nvs,      data, nvs,      0x9000,  0x5000,
+otadata,  data, ota,      0xe000,  0x2000,
+app0,     app,  ota_0,    0x10000, 0x300000,
+app1,     app,  ota_1,    0x310000,0x300000,
+coredump, data, coredump, 0x610000,0x80000,
+littlefs, data, spiffs,   0x690000,0x400000,
