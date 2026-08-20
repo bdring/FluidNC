@@ -27,19 +27,18 @@
 #include <ff.h>
 #include <sdmmc_cmd.h>
 #include <driver/sdmmc_host.h>
+#include <driver/gpio.h>
 #include <sd_pwr_ctrl_by_on_chip_ldo.h>
 #include <esp_error.hpp>
 
 #include "Driver/sdspi.h"
+#include "Driver/delay_usecs.h"
 #include "Config.h"
 
-// TODO: confirm against the real board once pins are double-checked -- these
-// match Espressif's own SDMMC_SLOT_CONFIG_DEFAULT() for ESP32-P4 (see
-// esp_driver_sdmmc/include/driver/sdmmc_default_configs.h), the Waveshare
-// ESP32-P4-Platform repo's SDMMC example Kconfig defaults for
-// IDF_TARGET_ESP32P4, and a direct look at the Waveshare ESP32-P4-ETH
-// schematic's "MicroSD Card" block (net names ESP_LDO_VO4, GPIO39-GPIO45),
-// which all agree.
+// Confirmed against the real Waveshare ESP32-P4-ETH board. Match
+// Espressif's own SDMMC_SLOT_CONFIG_DEFAULT() for ESP32-P4 (see
+// esp_driver_sdmmc/include/driver/sdmmc_default_configs.h) and the
+// Waveshare ESP32-P4-Platform repo's SDMMC example Kconfig defaults.
 static constexpr gpio_num_t SD_PIN_CLK = GPIO_NUM_43;
 static constexpr gpio_num_t SD_PIN_CMD = GPIO_NUM_44;
 static constexpr gpio_num_t SD_PIN_D0  = GPIO_NUM_39;
@@ -52,6 +51,15 @@ static constexpr gpio_num_t SD_PIN_D3  = GPIO_NUM_42;
 // use them -- see sd_pwr_ctrl_by_on_chip_ldo.h. This isn't optional wiring
 // choice; it's how the P4 itself supplies these specific IOs.
 static constexpr int SD_LDO_CHAN_ID = 4;
+
+// Separately, GPIO45 gates the card slot's VDD through a P-channel MOSFET
+// high-side switch -- gate pulled high (off) by default, driven low by us
+// to turn the card on. This is distinct from (and in addition to) the
+// LDO_VO4 rail above, which powers the P4's own SDMMC IO pins, not the
+// card's supply pin.
+static constexpr gpio_num_t SD_PIN_VDD_EN     = GPIO_NUM_45;
+static constexpr int        SD_VDD_EN_ACTIVE  = 0;  // active low (P-FET gate)
+static constexpr int32_t    SD_VDD_SETTLE_US  = 10000;  // let VDD ramp up before talking to the card
 
 #define CHECK_EXECUTE_RESULT(err, str)                                                                                                     \
     do {                                                                                                                                   \
@@ -111,12 +119,31 @@ static void call_host_deinit(const sdmmc_host_t* host_config) {
     }
 }
 
+static void sd_vdd_enable() {
+    gpio_config_t conf = {};
+    conf.pin_bit_mask   = 1ULL << SD_PIN_VDD_EN;
+    conf.mode           = GPIO_MODE_OUTPUT;
+    conf.pull_up_en     = GPIO_PULLUP_DISABLE;
+    conf.pull_down_en   = GPIO_PULLDOWN_DISABLE;
+    conf.intr_type      = GPIO_INTR_DISABLE;
+    gpio_config(&conf);
+    gpio_set_level(SD_PIN_VDD_EN, !SD_VDD_EN_ACTIVE);  // start deasserted (safe default)
+    gpio_set_level(SD_PIN_VDD_EN, SD_VDD_EN_ACTIVE);   // switch card VDD on
+    delay_us(SD_VDD_SETTLE_US);
+}
+
+static void sd_vdd_disable() {
+    gpio_set_level(SD_PIN_VDD_EN, !SD_VDD_EN_ACTIVE);
+}
+
 // cppcheck-suppress unusedFunction
 bool sd_init_slot(uint32_t freq_hz, pinnum_t cs_pin, pinnum_t cd_pin, pinnum_t wp_pin) {
     esp_err_t err;
 
     esp_log_level_set("sdmmc_sd", ESP_LOG_NONE);
     esp_log_level_set("sdmmc_common", ESP_LOG_NONE);
+
+    sd_vdd_enable();
 
     bool pwr_ctrl_inited = false;
     bool host_inited     = false;
@@ -160,6 +187,7 @@ cleanup:
         sd_pwr_ctrl_del_on_chip_ldo(pwr_ctrl_handle);
         pwr_ctrl_handle = NULL;
     }
+    sd_vdd_disable();
     return false;
 }
 
@@ -241,4 +269,5 @@ void sd_deinit_slot() {
         sd_pwr_ctrl_del_on_chip_ldo(pwr_ctrl_handle);
         pwr_ctrl_handle = NULL;
     }
+    sd_vdd_disable();
 }
