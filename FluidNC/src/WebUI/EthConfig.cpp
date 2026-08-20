@@ -157,13 +157,13 @@ namespace WebUI {
                 return false;
             }
 
-            log_info("Hostname is " << _hostname->get());
+            log_info("Hostname is " << hostname());
 
             if (!config->_ethernet->init()) {
                 return false;
             }
 
-            ETH.setHostname(_hostname->get());
+            ETH.setHostname(hostname());
 
             if (_eth_ip_mode->get() == NET_STATIC_MODE) {
                 uint32_t ip      = (uint32_t)_eth_ip->get();

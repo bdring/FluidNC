@@ -494,8 +494,8 @@ namespace WebUI {
                 return false;
             }
             //Hostname needs to be set before mode to take effect
-            log_info("Hostname is " << _hostname->get());
-            WiFi.setHostname(_hostname->get());
+            log_info("Hostname is " << hostname());
+            WiFi.setHostname(hostname());
             WiFi.mode(WIFI_STA);
 
             log_info("Connecting to STA SSID:" << SSID);

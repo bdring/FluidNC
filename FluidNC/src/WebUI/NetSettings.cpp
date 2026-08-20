@@ -34,6 +34,10 @@ namespace WebUI {
         return _network_type ? NetworkType(_network_type->get()) : fallback;
     }
 
+    const char* hostname() {
+        return _hostname ? _hostname->get() : "fluidnc";
+    }
+
     bool networkEnabled() {
         switch (networkType()) {
             case NetworkTypeEthernet:

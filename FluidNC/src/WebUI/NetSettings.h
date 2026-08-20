@@ -42,4 +42,15 @@ namespace WebUI {
         Error setStringValue(std::string_view s) override;
     };
     extern HostnameSetting* _hostname;
+
+    // Safe accessor for _hostname->get(): falls back to the same literal
+    // default HostnameSetting itself would use ("fluidnc") if
+    // NetSettingsModule::init() hasn't run yet. In principle it always has
+    // by the time WifiConfig/EthConfig use this (see the init_priority
+    // ordering comment above), but that ordering was observed not to hold
+    // on an ESP32-P4 build -- StartEth() dereferenced a still-null
+    // _hostname and crashed. Root cause (why init_priority-based ordering
+    // didn't hold there) is still open; this makes the dependency
+    // non-fatal regardless of it.
+    const char* hostname();
 }
