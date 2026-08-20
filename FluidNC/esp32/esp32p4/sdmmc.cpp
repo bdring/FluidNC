@@ -113,8 +113,11 @@ fail:
 
 sdmmc_host_t host_config = SDMMC_HOST_DEFAULT();
 
-// Built once; (re-)applied to the host via sdmmc_host_init_slot() on every
-// sd_mount(), not just once at boot -- see the comment on that call for why.
+// Built once and applied to the host via sdmmc_host_init_slot() once, in
+// sd_init_slot() -- slot/GPIO-matrix configuration isn't designed to be
+// repeatedly torn down and rebuilt per mount (that was tried and produced
+// its own ESP_ERR_INVALID_STATE; see sd_mount()'s bus-width reset instead,
+// which targets the actual stale state without touching the slot).
 static sdmmc_slot_config_t slot_config = []() {
     sdmmc_slot_config_t c = SDMMC_SLOT_CONFIG_DEFAULT();
     c.clk                 = SD_PIN_CLK;
@@ -182,6 +185,7 @@ bool sd_init_slot(uint32_t freq_hz, pinnum_t cs_pin, pinnum_t cd_pin, pinnum_t w
     sd_vdd_gpio_init();
 
     bool pwr_ctrl_inited = false;
+    bool host_inited     = false;
 
     sd_pwr_ctrl_ldo_config_t ldo_config = { .ldo_chan_id = SD_LDO_CHAN_ID };
 
@@ -194,23 +198,17 @@ bool sd_init_slot(uint32_t freq_hz, pinnum_t cs_pin, pinnum_t cd_pin, pinnum_t w
 
     err = host_config.init();
     CHECK_EXECUTE_RESULT(err, "host init failed");
+    host_inited = true;
 
-    // Deliberately NOT calling sdmmc_host_init_slot() here -- see sd_mount(),
-    // which (re-)does this on every mount so the host's per-slot state (in
-    // particular the DAT bus width, which sdmmc_card_init() switches to
-    // 4-bit after reading the card's SCR register) can't go stale across a
-    // card power cycle. A card that's just been power-cycled always resets
-    // to 1-bit per spec; if the host's hardware bus-width register is still
-    // sitting in 4-bit from a previous session, the first DAT-line command
-    // (SEND_SCR) mismatches and times out.
+    err = sdmmc_host_init_slot(host_config.slot, &slot_config);
+    CHECK_EXECUTE_RESULT(err, "slot init failed");
 
     return true;
 
 cleanup:
-    // Nothing to undo for host_config.init() itself here: the SDMMC_HOST_DEFAULT
-    // sdmmc_host_t only exposes a per-slot deinit (deinit_p ==
-    // sdmmc_host_deinit_slot), and no slot has been initialized at this point
-    // -- that now happens per sd_mount() call, not here.
+    if (host_inited) {
+        sdmmc_host_deinit_slot(host_config.slot);
+    }
     if (pwr_ctrl_inited) {
         sd_pwr_ctrl_del_on_chip_ldo(pwr_ctrl_handle);
         pwr_ctrl_handle = NULL;
@@ -229,19 +227,20 @@ std::error_code sd_mount(uint32_t max_files) {
     // this: the card is only ever powered while actually mounted.
     sd_vdd_on();
 
-    // Likewise (re-)init the host's per-slot state fresh for every mount --
-    // see the comment in sd_init_slot(). This is what actually resets the
-    // DAT bus width back to a state consistent with a just-power-cycled
-    // card, not just a cosmetic re-application of the same config.
-    if ((err = sdmmc_host_init_slot(host_config.slot, &slot_config)) != ESP_OK) {
-        log_debug("sdmmc_host_init_slot failed");
-        sd_vdd_off();
-        return esp_error::make_error_code(err);
-    }
+    // A power-cycled card always resets to 1-bit mode per spec, but the
+    // host's hardware DAT-width register stays wherever sdmmc_card_init()
+    // last left it (4-bit, after a successful prior mount reads the card's
+    // SCR and switches up). Force it back to 1-bit before every mount so
+    // the two agree again; sdmmc_card_init() will switch it back to 4-bit
+    // itself once it reads the (freshly reset) card's SCR. This is the
+    // actual fix for a second-mount ESP_ERR_TIMEOUT on ACMD51 (SEND_SCR,
+    // the first DAT-line command) -- a full slot re-init/deinit per mount
+    // was tried first and made things worse (ESP_ERR_INVALID_STATE), since
+    // slot/GPIO-matrix config isn't meant to be repeatedly torn down.
+    host_config.set_bus_width(host_config.slot, 1);
 
     if ((err = host_config.set_card_clk(host_config.slot, host_config.max_freq_khz)) != ESP_OK) {
         log_debug("sdmmc_host_set_card_clk failed");
-        sdmmc_host_deinit_slot(host_config.slot);
         sd_vdd_off();
         return esp_error::make_error_code(err);
     }
@@ -251,13 +250,11 @@ std::error_code sd_mount(uint32_t max_files) {
     BYTE pdrv = FF_DRV_NOT_USED;
     if ((err = ff_diskio_get_drive(&pdrv)) != ESP_OK) {
         log_debug("ff_diskio_get_drive failed");
-        sdmmc_host_deinit_slot(host_config.slot);
         sd_vdd_off();
         return esp_error::make_error_code(err);
     }
     if (pdrv == FF_DRV_NOT_USED) {
         log_debug("the maximum count of volumes is already mounted");
-        sdmmc_host_deinit_slot(host_config.slot);
         sd_vdd_off();
         return esp_error::make_error_code(ESP_FAIL);
     }
@@ -267,7 +264,6 @@ std::error_code sd_mount(uint32_t max_files) {
     card = static_cast<sdmmc_card_t*>(malloc(sizeof(sdmmc_card_t)));
     if (card == NULL) {
         log_debug("could not allocate new sdmmc_card_t");
-        sdmmc_host_deinit_slot(host_config.slot);
         sd_vdd_off();
         return esp_error::make_error_code(ESP_ERR_NO_MEM);
     }
@@ -289,7 +285,6 @@ std::error_code sd_mount(uint32_t max_files) {
 cleanup:
     free(card);
     card = NULL;
-    sdmmc_host_deinit_slot(host_config.slot);
     sd_vdd_off();
     return esp_error::make_error_code(err);
 }
@@ -311,17 +306,16 @@ void sd_unmount() {
         card = NULL;
     }
     // Unconditional: harmless if the card was never successfully powered on
-    // (e.g. sd_mount() already tore this down on failure), and this is the
-    // only path that runs on every sd_mount()/sd_unmount() pair.
-    sdmmc_host_deinit_slot(host_config.slot);
+    // (e.g. sd_mount() already turned it back off on failure), and this is
+    // the only path that runs on every sd_mount()/sd_unmount() pair. Slot
+    // itself stays initialized -- only the card's power and the host's bus
+    // width get reset per mount, see sd_mount().
     sd_vdd_off();
 }
 
 // cppcheck-suppress unusedFunction
 void sd_deinit_slot() {
-    // No slot to deinit here -- sdmmc_host_init_slot()/sdmmc_host_deinit_slot()
-    // are now paired per sd_mount()/sd_unmount() call, not held across calls
-    // to this function. Just tear down what sd_init_slot() actually set up.
+    sdmmc_host_deinit_slot(host_config.slot);
     if (pwr_ctrl_handle) {
         sd_pwr_ctrl_del_on_chip_ldo(pwr_ctrl_handle);
         pwr_ctrl_handle = NULL;
