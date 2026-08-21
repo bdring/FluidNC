@@ -29,12 +29,17 @@ void SDCard::init() {
         }
         _cs.setAttr(Pin::Attr::Output);
         csPin = _cs.getNative(Pin::Capabilities::Output | Pin::Capabilities::Native);
+#    if 0
     } else if ((csFallback = sd_fallback_cs->get()) != INVALID_PINNUM) {
         csPin = csFallback;
         log_info("Using fallback CS pin " << int(csPin));
     } else {
         log_debug("See http://wiki.fluidnc.com/en/config/sd_card#sdfallbackcs-access-sd-without-a-config-file");
         return;
+#    else
+    } else {
+        log_info("SDCard using sdmmc not SPI");
+#    endif
     }
 
     config_ok = true;
