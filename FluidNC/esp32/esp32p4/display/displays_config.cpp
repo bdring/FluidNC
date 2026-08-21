@@ -1,5 +1,8 @@
 #include "displays_config.h"
 
+#include <freertos/FreeRTOS.h>
+#include <freertos/task.h>
+
 int set_display_backlight(DEV_I2C_Port port, uint8_t brightness)
 {
     DEV_I2C_Set_Slave_Addr(&port.dev, display_cfg.i2c_address);

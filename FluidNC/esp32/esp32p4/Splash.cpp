@@ -14,12 +14,13 @@
 
 #include "Splash.h"
 
-// See the comment in display/displays_config.h for why this avoids the
-// master <Arduino_GFX_Library.h> aggregator header.
-#include <display/Arduino_DSI_Display.h>
-#include <databus/Arduino_ESP32DSIPanel.h>
+#include <cstring>
+#include <Arduino.h>
+#include <esp_cache.h>
+#include <esp_heap_caps.h>
 #include <lvgl.h>
 
+#include "display/dsi_panel.h"
 #include "display/gt911.h"
 #include "display/displays_config.h"
 #include "Logging.h"
@@ -27,8 +28,9 @@
 static esp_lcd_touch_handle_t tp_handle = nullptr;
 #define MAX_TOUCH_POINTS 5
 
-static Arduino_ESP32DSIPanel* dsipanel = nullptr;
-static Arduino_DSI_Display*   gfx      = nullptr;
+// Owned by the panel driver (esp_lcd_dpi_panel_get_frame_buffer), not us --
+// dsi_panel_init() just hands us the pointer.
+static uint16_t* panel_framebuffer = nullptr;
 
 #define LVGL_TICK_PERIOD 5  // ms
 #define DRAW_BUF_HEIGHT 50
@@ -42,11 +44,25 @@ static uint16_t      touch_strength[MAX_TOUCH_POINTS] = { 0 };
 static uint8_t       touch_cnt     = 0;
 static bool          touch_pressed = false;
 
+// Copies LVGL's small partial-render buffer into the panel's full-frame DMA
+// framebuffer and flushes the CPU cache over just that region, so the DPI
+// DMA engine (which reads the framebuffer directly, bypassing the CPU
+// cache) sees the update. This replaces what Arduino_DSI_Display::
+// draw16bitRGBBitmap did -- simplified because we only need the
+// no-rotation case (display_cfg.rotation is always 0 here).
 static void my_disp_flush(lv_display_t* disp, const lv_area_t* area, uint8_t* px_map) {
-    uint32_t w = (area->x2 - area->x1 + 1);
-    uint32_t h = (area->y2 - area->y1 + 1);
-
-    gfx->draw16bitRGBBitmap(area->x1, area->y1, (uint16_t*)px_map, w, h);
+    uint32_t        w  = (area->x2 - area->x1 + 1);
+    uint32_t        h  = (area->y2 - area->y1 + 1);
+    const uint16_t*  src = (const uint16_t*)px_map;
+    uint16_t*        dst = panel_framebuffer + (area->y1 * display_cfg.width) + area->x1;
+    for (uint32_t row = 0; row < h; row++) {
+        memcpy(dst, src, w * sizeof(uint16_t));
+        src += w;
+        dst += display_cfg.width;
+    }
+    esp_cache_msync(panel_framebuffer + (area->y1 * display_cfg.width) + area->x1,
+                     (display_cfg.width * (h - 1) + w) * sizeof(uint16_t),
+                     ESP_CACHE_MSYNC_FLAG_DIR_C2M | ESP_CACHE_MSYNC_FLAG_UNALIGNED);
     lv_display_flush_ready(disp);
 }
 
@@ -77,24 +93,13 @@ static void lvglServiceTask(void* param) {
 }
 
 void fluidnc_display_init() {
-    dsipanel = new Arduino_ESP32DSIPanel(display_cfg.hsync_pulse_width,
-                                          display_cfg.hsync_back_porch,
-                                          display_cfg.hsync_front_porch,
-                                          display_cfg.vsync_pulse_width,
-                                          display_cfg.vsync_back_porch,
-                                          display_cfg.vsync_front_porch,
-                                          display_cfg.prefer_speed,
-                                          display_cfg.lane_bit_rate);
-
-    gfx = new Arduino_DSI_Display(
-        display_cfg.width, display_cfg.height, dsipanel, 0, true, -1, display_cfg.init_cmds, display_cfg.init_cmds_size);
-
     DEV_I2C_Port port = DEV_I2C_Init();
     display_init(port);
     tp_handle = touch_gt911_init(port);
 
-    if (!gfx->begin()) {
-        log_error("LCD gfx->begin() failed");
+    panel_framebuffer = dsi_panel_init(display_cfg);
+    if (!panel_framebuffer) {
+        log_error("DSI panel init failed");
         return;
     }
 

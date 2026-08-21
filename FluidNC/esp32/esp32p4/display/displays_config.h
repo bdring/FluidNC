@@ -8,15 +8,19 @@
 #pragma once
 #ifndef DISPLAYS_CONFIG_H
 #define DISPLAYS_CONFIG_H
-// Deliberately narrow includes instead of the master <Arduino_GFX_Library.h>
-// aggregator: that header unconditionally pulls in every databus backend
-// (SPI/parallel/etc. for every supported MCU family), and one of them
-// (Arduino_ESP32SPIDMA.cpp) fails to compile against this pioarduino core's
-// esp32-hal-spi.h (spiFrequencyToClockDiv() signature mismatch) -- a real
-// upstream incompatibility, not something we use anyway since this board's
-// panel is DSI-only. lcd_init_cmd_t lives in Arduino_ESP32DSIPanel.h.
-#include <databus/Arduino_ESP32DSIPanel.h>
+#include <cstdint>
+#include <cstddef>
 #include "i2c.h"
+
+// Same init-command shape Arduino_GFX's Arduino_ESP32DSIPanel used
+// (ESP-IDF itself has no equivalent typedef -- this convention is just
+// what display bring-up examples/libraries tend to invent locally).
+struct lcd_init_cmd_t {
+    int          cmd;
+    const void*  data;
+    size_t       data_bytes;
+    unsigned int delay_ms;
+};
 
 struct DisplayConfig {
     const char* name;
