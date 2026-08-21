@@ -27,18 +27,10 @@
 
 #    include <Arduino.h>
 
-#    ifdef FLUIDNC_LCD_DISPLAY
-#        include "../esp32/esp32p4/Splash.h"
-#    endif
-
 extern void make_user_commands();
 
 void setup() {
     platform_preinit();
-
-#    ifdef FLUIDNC_LCD_DISPLAY
-    fluidnc_display_init();
-#    endif
 
     set_state(State::Starting);
 
