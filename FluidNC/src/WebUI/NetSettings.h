@@ -7,6 +7,7 @@
 
 #pragma once
 
+#include "Config.h"
 #include "Settings.h"
 #include <string>
 
@@ -42,6 +43,17 @@ namespace WebUI {
         Error setStringValue(std::string_view s) override;
     };
     extern HostnameSetting* _hostname;
+
+#if MAX_N_ETH
+    // Defined in EthConfig.cpp. Declared here (rather than only defined
+    // there) so webServerIp() in WifiConfig.cpp can use it -- the ESP800/
+    // WebSocketIP and ESP111/System-IP responses are handled by whichever
+    // of WifiConfig/EthConfig actually got compiled in for the "wifi"-
+    // shaped WebUI build (see the header comment on EthConfig.cpp), and
+    // need to report the *active* interface's IP regardless of which one
+    // that is.
+    std::string ethIp();
+#endif
 
     // Safe accessor for _hostname->get(): falls back to the same literal
     // default HostnameSetting itself would use ("fluidnc") if

@@ -45,6 +45,18 @@ namespace WebUI {
     static const char* NULL_IP = "0.0.0.0";
 
     std::string webServerIp() {
+#if MAX_N_ETH
+        // This function (and the ESP800/ESP111 responses that call it) has
+        // to report whichever interface is actually active, not just
+        // assume WiFi -- WifiConfig.cpp is compiled in for any "wifi"-
+        // shaped WebUI build (see EthConfig.cpp's header comment),
+        // including Ethernet-only ones like env:eth_p4 where WiFi is never
+        // brought up at all and wifiImpl().webAddressIp() would just
+        // return NULL_IP forever.
+        if (networkType() == NetworkTypeEthernet) {
+            return ethIp();
+        }
+#endif
         return wifiImpl().webAddressIp();
     }
 
@@ -293,7 +305,10 @@ namespace WebUI {
                 j.member("WebSocketIP", webServerIp());
 
                 j.member("WebSocketPort", std::to_string(WebUI_Server::port()));
-                j.member("HostName", WiFi.getHostname());
+                // hostname() (not WiFi.getHostname()): same rationale as
+                // webServerIp() above -- WiFi's own hostname state is never
+                // set when Ethernet is the active interface.
+                j.member("HostName", hostname());
                 j.member("WiFiMode", modeName());
                 j.member("FlashFileSystem", "LittleFS");
                 j.member("HostPath", "/");
