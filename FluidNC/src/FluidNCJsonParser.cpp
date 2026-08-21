@@ -10,10 +10,22 @@ FluidNCJsonParser::FluidNCJsonParser(FluidNCJsonCallback& callback) : _callback(
 }
 
 void FluidNCJsonParser::parse_line(const std::string& json) {
-    _parser.reset();
-    toInitialListener();
+    // NOT a reset-per-call: FluidNC's JSONencoder splits JSON output into
+    // fragments sized to the serial line limit, without regard to JSON
+    // syntax (a single object can span several [JSON:...] lines, breaking
+    // mid-token). Each fragment here is just the bracket-stripped raw text
+    // of one such piece, so it's fed straight into the streaming parser,
+    // which reassembles the byte stream across calls. FilesListListener::
+    // endArray() and FileLinesListener::endObject() already switch back to
+    // _initialListener once their respective top-level value completes,
+    // which is what makes the next document (not fragment) start clean.
     for (char c : json) {
         _parser.parse(c);
+        if (_documentComplete) {
+            _documentComplete = false;
+            _parser.reset();
+            toInitialListener();
+        }
     }
 }
 

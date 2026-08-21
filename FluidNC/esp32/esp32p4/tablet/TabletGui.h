@@ -245,7 +245,7 @@ private:
     lv_obj_t* _filestable = nullptr;
     lv_obj_t* _gcode      = nullptr;
 
-    std::string _dirName  = "/sd";
+    std::string _dirName  = "/";
     int          _dirLevel = 0;
     std::string  _loadedFile;
 

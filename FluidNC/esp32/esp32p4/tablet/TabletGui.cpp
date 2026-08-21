@@ -2,7 +2,6 @@
 #include "../LCDChannel.h"
 
 #include "Machine/MachineConfig.h"  // config
-#include "Logging.h"
 
 #include <cstdio>
 #include <cstring>
@@ -271,12 +270,21 @@ void TabletGui::show_overlay(const std::string& name) {
 // ============================================================================
 
 void TabletGui::sendCommand(const std::string& msg) {
-    _channel.push(msg);
-    _channel.push((uint8_t)'\n');
+    // Hands the whole line straight to LCDChannel's own queue for
+    // pollLine() to dequeue -- see its comment for why that replaces
+    // going through Channel::push()'s byte-oriented _queue/lineComplete()
+    // machinery: we're both producer and consumer here, so there's no
+    // need to serialize into bytes just to reassemble them a moment
+    // later.
+    _channel.queueCommand(msg);
 }
 
 void TabletGui::sendRealtimeChar(char c) {
-    _channel.push((uint8_t)c);
+    // Realtime characters execute immediately regardless of queueing, so
+    // this calls straight into Channel::handleRealtimeCharacter() rather
+    // than going through push()'s is_realtime_command() check -- we
+    // already know this one is realtime.
+    _channel.handleRealtimeCharacter((uint8_t)c);
 }
 
 // ============================================================================
@@ -752,12 +760,27 @@ void TabletGui::onHomeAll(lv_event_t* e) {
 // Files / GCode preview
 // ============================================================================
 
+namespace {
+    // Joins a directory and a name without doubling the slash when dir
+    // already ends in one (notably dir == "/", the SD root) -- naive
+    // dir + "/" + name concatenation produced paths like "//pc.nc", which
+    // FluidNC's path resolution (FluidPath::canonPath()) doesn't collapse:
+    // it reads the empty segment between the two slashes as an (invalid)
+    // filesystem name, so the file was never found.
+    std::string joinPath(const std::string& dir, const std::string& name) {
+        if (!dir.empty() && dir.back() == '/') {
+            return dir + name;
+        }
+        return dir + "/" + name;
+    }
+}
+
 void TabletGui::requestFileList() {
     sendCommand("$Files/ListGCode=" + _dirName);
 }
 
 void TabletGui::dirDown(const std::string& name) {
-    _dirName += "/" + name;
+    _dirName = joinPath(_dirName, name);
     _dirLevel++;
     requestFileList();
 }
@@ -771,7 +794,8 @@ void TabletGui::dirUp() {
         }
     } else {
         _dirLevel = 0;
-        _dirName  = "/sd";
+        //        _dirName  = "/sd";
+        _dirName = "/";
     }
     requestFileList();
 }
@@ -790,7 +814,7 @@ void TabletGui::requestFilePreview(const std::string& name, int firstline) {
 }
 
 void TabletGui::loadFile(const std::string& name) {
-    _loadedFile = _dirName + "/" + name;
+    _loadedFile = joinPath(_dirName, name);
     requestFilePreview(_loadedFile, 0);
     setRunControls();
 }
@@ -1193,6 +1217,7 @@ void TabletGui::build(lv_obj_t* screen) {
     lv_obj_set_style_text_font(_filestable, _f28, LV_PART_ITEMS);
     lv_obj_set_style_text_color(_filestable, _theme.fg, LV_PART_ITEMS);
     lv_obj_set_style_bg_color(_filestable, _theme.bg, 0);
+    lv_obj_set_style_bg_color(_filestable, _theme.bg, LV_PART_ITEMS);
     lv_table_set_cell_ctrl(_filestable, 0, 0, LV_TABLE_CELL_CTRL_MERGE_RIGHT);
     lv_obj_add_event_cb(_filestable, &TabletGui::onFilesTableChanged, LV_EVENT_VALUE_CHANGED, this);
     lv_table_set_cell_value(_filestable, 0, 0, ("Files in " + _dirName).c_str());
@@ -1210,6 +1235,7 @@ void TabletGui::build(lv_obj_t* screen) {
     lv_obj_set_style_pad_right(_gcode, 3, LV_PART_ITEMS);
     lv_obj_set_style_pad_bottom(_gcode, 0, LV_PART_ITEMS);
     lv_obj_set_style_text_font(_gcode, _f20, LV_PART_ITEMS);
+    lv_obj_set_style_text_color(_gcode, _theme.fg, LV_PART_ITEMS);
     lv_table_set_cell_value(_gcode, 0, 0, "GCode");
     lv_table_set_cell_value(_gcode, 0, 1, "Preview");
 

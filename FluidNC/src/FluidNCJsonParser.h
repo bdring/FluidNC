@@ -51,11 +51,24 @@ class FluidNCJsonParser {
 public:
     explicit FluidNCJsonParser(FluidNCJsonCallback& callback);
 
-    // Parses one complete JSON value (the bracket-stripped contents of a
-    // single [JSON:...] line). Resets the underlying parser and listener
-    // first, since this object is reused across many such lines --
-    // each call is a fresh top-level document, not a continuation of the
-    // previous one.
+    // Feeds one fragment (the bracket-stripped contents of a single
+    // [JSON:...] line) into the underlying streaming parser. FluidNC's
+    // JSONencoder splits JSON output at the serial line-length limit
+    // without regard to JSON syntax, so a single object routinely spans
+    // several [JSON:...] lines/calls; this does NOT reset between calls --
+    // the streaming parser reassembles the byte stream itself, only
+    // returning to a fresh document once a top-level value's endArray()/
+    // endObject() fires (see FilesListListener/FileLinesListener).
+    //
+    // BUT: JsonStreamingParser has no concept of "ready for the next
+    // document" -- once a top-level value closes it goes into an internal
+    // STATE_DONE that its own parse() never leaves (there's no case for it
+    // in that switch), silently discarding every character fed to it after
+    // that. So this instance is explicitly reset() the moment
+    // InitialListener::endDocument() reports one document just finished,
+    // right after the character that completed it -- otherwise the very
+    // next JSON message (a different command's response entirely, not a
+    // continuation fragment) would just vanish.
     void parse_line(const std::string& json);
 
 private:
@@ -76,7 +89,16 @@ private:
         void value(String value) override;
         void endArray() override {}
         void endObject() override {}
-        void endDocument() override {}
+        // See parse_line()'s comment: JsonStreamingParser goes into
+        // STATE_DONE once the top-level value closes and silently ignores
+        // every character fed to it after that (its parse() switch has no
+        // case for STATE_DONE) -- there's no public way to reset it from
+        // the outside except by noticing this callback, which is always
+        // the one that fires for a document's true end (every listener
+        // that handles a top-level array/object switches back to
+        // InitialListener as part of its own completion handling, before
+        // the library checks whether the document is fully closed).
+        void endDocument() override { _owner._documentComplete = true; }
         void startArray() override {}
         void startObject() override {}
 
@@ -136,6 +158,7 @@ private:
 
     JsonStreamingParser _parser;
     FluidNCJsonCallback& _callback;
+    bool                 _documentComplete = false;
 
     InitialListener   _initialListener { *this };
     FilesListListener _filesListListener { *this };

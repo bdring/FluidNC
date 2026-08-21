@@ -20,7 +20,7 @@
 
 #ifdef FLUIDNC_LCD_DISPLAY
 
-#include <atomic>
+#include <algorithm>
 #include <cstring>
 #include <queue>
 #include <string>
@@ -33,6 +33,7 @@
 #include "display/gt911.h"
 #include "display/displays_config.h"
 #include "Logging.h"
+#include "Driver/Console.h"
 #include "Serial.h"  // allChannels
 
 LCDChannel lcdChannel;
@@ -55,13 +56,6 @@ static uint16_t      touch_y[MAX_TOUCH_POINTS] = { 0 };
 static uint16_t      touch_strength[MAX_TOUCH_POINTS] = { 0 };
 static uint8_t       touch_cnt     = 0;
 
-// Set by my_touchpad_read(); read by LCDChannel::read(). Both now run on
-// the same task (see the comment on LCDChannel::read()), so this doesn't
-// strictly need to be atomic anymore, but there's no cost to leaving it
-// that way and it's one less thing to get wrong if that ever changes
-// again.
-static std::atomic<bool> touch_pressed { false };
-
 // Scratch buffer for rotating a chunk before it's copied into the panel
 // framebuffer -- sized once in LCDChannel::init() to the same capacity as
 // the draw buffers (logical_width * DRAW_BUF_HEIGHT pixels), since no
@@ -70,11 +64,11 @@ static uint16_t* rotate_scratch = nullptr;
 
 // Lines written to this channel (LCDChannel::write(), called from
 // output_loop/outputTask) are handed off here rather than passed straight
-// to TabletGui, and picked up by LCDChannel::read() (called from
+// to TabletGui, and picked up by LCDChannel::handle() (called from
 // polling_loop, a different task) -- this is now the ONLY thing that
 // needs cross-task synchronization. Everything that actually touches
 // LVGL (TabletGui::handleLine(), lv_timer_handler(), TabletGui::poll())
-// runs exclusively from read(), on polling_loop, so there's no longer a
+// runs exclusively from handle(), on polling_loop, so there's no longer a
 // need for a mutex around LVGL itself the way there was when a separate
 // lvglServiceTask ran lv_timer_handler() concurrently with write().
 static SemaphoreHandle_t   pending_lines_mutex = nullptr;
@@ -140,7 +134,7 @@ static void my_disp_flush(lv_display_t* disp, const lv_area_t* area, uint8_t* px
 // Channel::push()-ed commands -- see TabletGui.cpp.
 static void my_touchpad_read(lv_indev_t* indev, lv_indev_data_t* data) {
     esp_lcd_touch_read_data(tp_handle);
-    touch_pressed = esp_lcd_touch_get_coordinates(tp_handle, touch_x, touch_y, touch_strength, &touch_cnt, MAX_TOUCH_POINTS);
+    bool touch_pressed = esp_lcd_touch_get_coordinates(tp_handle, touch_x, touch_y, touch_strength, &touch_cnt, MAX_TOUCH_POINTS);
 
     if (touch_pressed && touch_cnt > 0) {
         data->point.x = touch_x[0];
@@ -210,7 +204,8 @@ void LCDChannel::init() {
     lv_display_set_dpi(lv_display, 150);
     lv_obj_set_style_bg_color(lv_screen_active(), lv_color_black(), 0);
 
-    pending_lines_mutex = xSemaphoreCreateMutex();
+    pending_lines_mutex    = xSemaphoreCreateMutex();
+    pending_commands_mutex = xSemaphoreCreateMutex();
 
     _gui.build(lv_screen_active());
 
@@ -220,34 +215,66 @@ void LCDChannel::init() {
 }
 
 size_t LCDChannel::write(uint8_t c) {
-    // Reuses Channel's own line accumulator (_line/_linelen/_lastWasCR,
-    // normally used on the *input* side to collect a line from a sender)
-    // to collect a line of *output* here instead -- it already handles
-    // CR, LF, and CR-LF as a single line ending, which is exactly what we
-    // need. write() runs on output_loop/outputTask, a different task from
-    // the one that actually touches LVGL (see read()), so the completed
-    // line is just handed off through pending_lines rather than passed to
-    // TabletGui directly here.
-    char line[maxLine];
-    if (lineComplete(line, char(c))) {
-        xSemaphoreTake(pending_lines_mutex, portMAX_DELAY);
-        pending_lines.push(line);
-        xSemaphoreGive(pending_lines_mutex);
+    // Collects a line of *output* (text FluidNC is sending to this
+    // channel) into its own buffer -- entirely separate from Channel's
+    // _line/_linelen/_lastWasCR, which are for the *input* side and are
+    // also used by pollLine() (see its comment). write() runs on
+    // output_loop/outputTask, a different task from the one that calls
+    // pollLine() (polling_loop), so sharing state between them would be
+    // an unsynchronized cross-task collision. Treats CR, LF, or CR-LF as
+    // a single line ending, same as Channel::lineComplete() does, but
+    // without touching any of Channel's own input-side bookkeeping.
+    char ch = char(c);
+    if (ch == '\n') {
+        if (_writeLastWasCR) {
+            _writeLastWasCR = false;
+            return 1;
+        }
+    } else {
+        _writeLastWasCR = (ch == '\r');
     }
+    if (ch == '\n' || ch == '\r') {
+        xSemaphoreTake(pending_lines_mutex, portMAX_DELAY);
+        pending_lines.push(_writeLineBuf);
+        xSemaphoreGive(pending_lines_mutex);
+        _writeLineBuf.clear();
+        return 1;
+    }
+    _writeLineBuf += ch;
     return 1;
 }
 
-int LCDChannel::read() {
-    // read() is called by Channel::pollLine(), in turn called from
-    // polling_loop (Protocol.cpp) at roughly 1ms cadence for every
-    // registered channel -- an existing, already-running task, so this
-    // piggybacks LVGL's own periodic work on it instead of running a
-    // separate lvglServiceTask the way earlier versions of this file did.
-    // That also means everything that touches LVGL (TabletGui::
-    // handleLine(), lv_timer_handler(), TabletGui::poll()) now runs
-    // exclusively on polling_loop -- no other task ever touches LVGL
-    // directly (see write()), so no mutex is needed around LVGL itself,
-    // only around the small pending_lines handoff between the two tasks.
+// See the comment on these overrides in LCDChannel.h -- matches
+// UartChannel::out()/out_acked() so bracketed messages (notably
+// "[JSON:...]", which GrblParser::handle_message() specifically looks
+// for) actually get the wrapping GrblParser expects.
+void LCDChannel::out(const std::string& s, const char* tag) {
+    log_stream(*this, "[" << tag << s);
+}
+
+void LCDChannel::out_acked(const std::string& s, const char* tag) {
+    log_stream(*this, "[" << tag << s);
+}
+
+void LCDChannel::handle() {
+    // handle() is Channel's hook for periodic per-channel housekeeping
+    // that isn't about accepting input characters -- called unconditionally
+    // at the top of pollLine() (both the realtime-only and line-collecting
+    // forms), in turn called from polling_loop (Protocol.cpp) at roughly
+    // 1ms cadence for every registered channel. That's what this piggybacks
+    // LVGL's own periodic work on, instead of running a separate
+    // lvglServiceTask the way earlier versions of this file did: draining
+    // pending_lines (FluidNC's output, queued by write() on output_loop)
+    // to TabletGui::handleLine(), then lv_timer_handler()/TabletGui::poll()
+    // to actually render and drive the UI. This is the *output* direction
+    // (FluidNC -> the LCD's user); it does NOT belong in read(), which is
+    // the *input* direction (the LCD, as the outside agent, -> FluidNC) --
+    // read() has no input of its own to report right now, so it's left at
+    // Channel's default do-nothing behavior. Since this and pollLine()
+    // both run exclusively on polling_loop, no other task ever touches
+    // LVGL directly (see write()), so no mutex is needed around LVGL
+    // itself, only around the small pending_lines handoff between the two
+    // tasks.
     std::queue<std::string> lines;
     xSemaphoreTake(pending_lines_mutex, portMAX_DELAY);
     std::swap(lines, pending_lines);
@@ -259,21 +286,39 @@ int LCDChannel::read() {
 
     lv_timer_handler();
     _gui.poll();
+}
 
-    // Edge-triggered on purpose, not "'?' for as long as the screen is
-    // held down": Channel::pollLine() calls read() in a tight loop until
-    // it gets -1 back, so a level-triggered version would busy-loop the
-    // polling task for as long as a finger stayed on the glass. One '?'
-    // per touch-down is enough to plumb the input direction for now --
-    // real gesture/command handling is a later step.
-    static bool was_pressed = false;
-    bool        now_pressed = touch_pressed.load();
-    if (now_pressed && !was_pressed) {
-        was_pressed = true;
-        return '?';
+void LCDChannel::queueCommand(const std::string& line) {
+    xSemaphoreTake(pending_commands_mutex, portMAX_DELAY);
+    pending_commands.push(line);
+    xSemaphoreGive(pending_commands_mutex);
+}
+
+Error LCDChannel::pollLine(char* line) {
+    // See the override's comment in LCDChannel.h: TabletGui::sendCommand()
+    // already hands complete lines to queueCommand(), so there's no byte
+    // stream to reassemble here -- just dequeue one command per call, if
+    // there is one and the caller wants it (a null line means this poll
+    // is realtime-only; nothing to do here since realtime characters
+    // don't go through this queue at all -- see sendRealtimeChar()).
+    handle();
+    if (!line) {
+        return Error::NoData;
     }
-    was_pressed = now_pressed;
-    return -1;
+    xSemaphoreTake(pending_commands_mutex, portMAX_DELAY);
+    if (pending_commands.empty()) {
+        xSemaphoreGive(pending_commands_mutex);
+        return Error::NoData;
+    }
+    std::string cmd = std::move(pending_commands.front());
+    pending_commands.pop();
+    xSemaphoreGive(pending_commands_mutex);
+
+    size_t len = std::min(cmd.size(), size_t(maxLine - 1));
+    memcpy(line, cmd.data(), len);
+    line[len] = '\0';
+    ::printf("pollLine: %s\n", line);
+    return Error::Ok;
 }
 
 #endif  // FLUIDNC_LCD_DISPLAY
