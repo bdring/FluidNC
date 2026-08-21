@@ -222,7 +222,25 @@ void start_polling() {
     } else {
         xTaskCreateAffinitySet(polling_loop,      // task
                                 "poller",          // name for task
+#if CONFIG_IDF_TARGET_ESP32P4
+                                // 8192 is enough for polling_loop's own
+                                // work, but on this board a channel's
+                                // read() also drives LVGL's
+                                // lv_timer_handler() (see LCDChannel.cpp),
+                                // which recurses through widget layout/
+                                // draw code on this same task and needs
+                                // more headroom -- confirmed by a real
+                                // crash 12 frames deep in LVGL's text
+                                // layout/word-wrap/glyph-lookup path
+                                // (label -> line -> word -> font glyph
+                                // lookup) with 16384, which overflowed.
+                                // Scoped to P4 rather than bumped for
+                                // every chip since P4 boards aren't
+                                // RAM-constrained the way older ones are.
+                                32768,             // size of task stack
+#else
                                 8192,              // size of task stack
+#endif
                                 0,                 // parameters
                                 1,                 // priority
                                 (1 << SUPPORT_TASK_CORE),  // affinity mask

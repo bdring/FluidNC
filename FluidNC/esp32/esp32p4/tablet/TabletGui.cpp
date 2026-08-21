@@ -1,0 +1,1235 @@
+#include "TabletGui.h"
+#include "../LCDChannel.h"
+
+#include "Machine/MachineConfig.h"  // config
+#include "Logging.h"
+
+#include <cstdio>
+#include <cstring>
+#include <esp_timer.h>
+
+// ============================================================================
+// Theme (dark_theme.py)
+// ============================================================================
+
+TabletGui::Theme TabletGui::makeDarkTheme() {
+    Theme t;
+    t.red             = lv_color_hex(0xff0000);
+    t.green           = lv_color_hex(0x00ff00);
+    t.yellow          = lv_color_hex(0xffff00);
+    t.gray            = lv_palette_main(LV_PALETTE_GREY);
+    lv_color_t darkgray = lv_palette_darken(LV_PALETTE_GREY, 1);
+
+    t.bg              = lv_color_black();
+    t.fg               = lv_color_white();
+    t.border_color     = darkgray;
+    t.stripe_color     = lv_palette_darken(LV_PALETTE_GREY, 3);
+    t.messages_bg       = lv_color_hex(0x2195f6);
+    t.zeroing_bg        = lv_color_hex(0xc0ffc0);
+    t.files_bg          = lv_color_hex(0xffa0a0);
+    t.jog_bg            = lv_color_hex(0x7f4040);  // last assignment wins, matching source
+    t.dro_bg            = lv_color_hex(0x407f40);
+    t.scrollbar_bg       = lv_color_hex(0xc0ffc0);
+    t.checked_bg         = lv_color_hex(0x00a1b5);
+    t.run_bg             = lv_color_hex(0x40407f);
+    t.disabled_bg        = darkgray;
+    t.run_disabled_bg    = darkgray;
+    t.numpad_bg          = lv_color_hex(0x7f4040);
+    t.highlight_bg       = lv_color_hex(0x40407f);
+    t.placeholder_fg     = t.gray;
+    return t;
+}
+
+// ============================================================================
+// Widget-building helpers
+// ============================================================================
+
+lv_obj_t* TabletGui::make_area(lv_obj_t* parent, int x, int y, int w, int h, lv_color_t color) {
+    lv_obj_t* area = lv_obj_create(parent);
+    lv_obj_set_pos(area, x, y);
+    lv_obj_set_size(area, w, h);
+    lv_obj_set_style_radius(area, 0, 0);
+    lv_obj_set_style_bg_color(area, color, 0);
+    lv_obj_set_style_pad_all(area, 0, 0);
+    lv_obj_set_style_border_width(area, 0, 0);
+    return area;
+}
+
+void TabletGui::basic_style(lv_obj_t* obj, int x, int y, int w, int h, const lv_font_t* font) {
+    lv_obj_set_pos(obj, x, y);
+    lv_obj_set_size(obj, w, h);
+    lv_obj_set_style_border_width(obj, _theme.border_width, 0);
+    lv_obj_set_style_radius(obj, _theme.radius, 0);
+    lv_obj_set_style_pad_all(obj, 0, 0);
+    lv_obj_set_style_bg_color(obj, _theme.bg, 0);
+    lv_obj_set_style_text_font(obj, font, 0);
+    lv_obj_set_style_text_color(obj, _theme.fg, 0);
+    lv_obj_set_style_text_align(obj, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_set_style_border_color(obj, _theme.border_color, 0);
+}
+
+lv_obj_t* TabletGui::basic_button(lv_obj_t* parent, int x, int y, int w, int h, const lv_font_t* font) {
+    lv_obj_t* btn = lv_button_create(parent);
+    basic_style(btn, x, y, w, h, font);
+    return btn;
+}
+
+lv_obj_t* TabletGui::interior_text(lv_obj_t* parent, const std::string& text) {
+    lv_obj_t* label = lv_label_create(parent);
+    lv_label_set_text(label, text.c_str());
+    lv_label_set_long_mode(label, LV_LABEL_LONG_CLIP);
+    lv_obj_align(label, LV_ALIGN_CENTER, 0, 0);
+    return label;
+}
+
+lv_obj_t* TabletGui::make_button(const std::string& text, lv_obj_t* parent, int x, int y, int w, int h, const lv_font_t* font,
+                                  lv_event_cb_t cb) {
+    lv_obj_t* btn   = basic_button(parent, x, y, w, h, font);
+    lv_obj_t* label = interior_text(btn, text);
+    lv_obj_set_width(label, lv_pct(100));
+    if (cb) {
+        lv_obj_add_event_cb(btn, cb, LV_EVENT_CLICKED, this);
+    }
+    return label;
+}
+
+lv_obj_t* TabletGui::make_label(lv_obj_t* parent, int x, int y, int w, int h, const std::string& text, const lv_font_t* font) {
+    lv_obj_t* field = basic_button(parent, x, y, w, h, font);
+    lv_obj_set_style_border_width(field, 0, 0);
+    lv_obj_set_style_bg_opa(field, 0, 0);
+    lv_obj_set_style_shadow_width(field, 0, 0);
+    return interior_text(field, text);
+}
+
+lv_obj_t* TabletGui::make_dropdown(lv_obj_t* parent, int x, int y, int w, int h, const char* items, const lv_font_t* font,
+                                    bool arrow) {
+    lv_obj_t* obj = lv_dropdown_create(parent);
+    lv_dropdown_set_options(obj, items);
+    if (!arrow) {
+        lv_dropdown_set_symbol(obj, nullptr);
+    }
+    basic_style(obj, x, y, w, h, font);
+    lv_obj_set_style_pad_all(obj, 8, 0);
+
+    lv_obj_t* list = lv_dropdown_get_list(obj);
+
+    static lv_style_t checked;
+    lv_style_init(&checked);
+    lv_style_set_border_width(&checked, 1);
+    lv_style_set_border_color(&checked, _theme.border_color);
+    lv_style_set_border_side(&checked, LV_BORDER_SIDE_FULL);
+    lv_style_set_radius(&checked, 5);
+    lv_style_set_bg_color(&checked, _theme.checked_bg);
+    lv_obj_add_style(list, &checked, LV_PART_SELECTED | LV_STATE_CHECKED);
+
+    static lv_style_t def;
+    lv_style_init(&def);
+    lv_style_set_max_height(&def, HEIGHT);
+    lv_style_set_text_color(&def, _theme.fg);
+    lv_style_set_text_font(&def, _f24);
+    lv_style_set_border_width(&def, 1);
+    lv_style_set_border_color(&def, _theme.border_color);
+    lv_style_set_border_side(&def, LV_BORDER_SIDE_FULL);
+    lv_style_set_radius(&def, 5);
+    lv_style_set_bg_color(&def, _theme.bg);
+    lv_obj_add_style(list, &def, 0);
+
+    static lv_style_t scrollbar;
+    lv_style_init(&scrollbar);
+    lv_style_set_radius(&scrollbar, 5);
+    lv_style_set_width(&scrollbar, 10);
+    lv_style_set_bg_color(&scrollbar, _theme.scrollbar_bg);
+    lv_obj_add_style(list, &scrollbar, LV_PART_SCROLLBAR | LV_STATE_DEFAULT);
+
+    return obj;
+}
+
+lv_obj_t* TabletGui::make_grid_button(const char* text, lv_obj_t* container, int col, int row, lv_event_cb_t cb) {
+    lv_obj_t* obj = lv_obj_create(container);
+    lv_obj_set_grid_cell(obj, LV_GRID_ALIGN_STRETCH, col, 1, LV_GRID_ALIGN_STRETCH, row, 1);
+    lv_obj_set_scrollbar_mode(obj, LV_SCROLLBAR_MODE_OFF);
+    lv_obj_set_style_border_width(obj, 1, 0);
+    lv_obj_set_style_radius(obj, _theme.radius, 0);
+    lv_obj_set_style_border_color(obj, _theme.border_color, 0);
+    lv_obj_set_style_bg_color(obj, _theme.bg, 0);
+
+    lv_obj_t* label = lv_label_create(obj);
+    lv_label_set_text(label, text);
+    lv_obj_set_style_text_font(label, _f28, 0);
+    lv_obj_center(label);
+    lv_obj_set_style_text_color(label, _theme.fg, 0);
+
+    if (cb) {
+        lv_obj_add_event_cb(obj, cb, LV_EVENT_CLICKED, this);
+    } else {
+        lv_obj_set_style_bg_opa(obj, 0, 0);
+        lv_obj_set_style_border_width(obj, 0, 0);
+    }
+    return obj;
+}
+
+lv_obj_t* TabletGui::make_message_box(lv_obj_t* parent, const std::string& placeholder, int x, int y, int w, int h,
+                                       const lv_font_t* font) {
+    lv_obj_t* ta = lv_textarea_create(parent);
+    lv_textarea_set_text(ta, "");
+    lv_textarea_set_placeholder_text(ta, placeholder.c_str());
+    lv_obj_set_pos(ta, x, y);
+    lv_obj_set_size(ta, w, h);
+    lv_textarea_set_password_bullet(ta, "*");
+    lv_textarea_set_password_mode(ta, false);
+    lv_textarea_set_one_line(ta, false);
+    // Deliberately NOT calling lv_textarea_set_accepted_chars()/
+    // set_max_length(): lv_textarea_set_text() only takes its fast
+    // single-copy path (a plain lv_label_set_text()) when accepted_chars
+    // is NULL and max_length is 0 -- if EITHER is set (accepted_chars(""),
+    // a non-null pointer, counts even though it accepts everything), it
+    // falls back to inserting the whole string one character at a time,
+    // each with its own cursor-pos update and full relayout. That's what
+    // was actually stalling the polling task long enough to trip the task
+    // watchdog on real hardware -- not memory corruption as first
+    // suspected. add_message()'s bounded deque already caps how much text
+    // this box ever holds, so the built-in max_length enforcement this
+    // used to provide is redundant now anyway.
+    lv_obj_set_style_text_color(ta, _theme.fg, 0);
+    lv_obj_set_style_text_color(ta, _theme.placeholder_fg, LV_PART_TEXTAREA_PLACEHOLDER);
+    lv_obj_set_style_text_font(ta, font, 0);
+    lv_obj_set_style_text_letter_space(ta, 2, 0);
+    lv_obj_set_style_text_align(ta, LV_TEXT_ALIGN_LEFT, 0);
+    lv_obj_set_style_bg_color(ta, _theme.bg, 0);
+    lv_obj_set_style_border_width(ta, 1, 0);
+    lv_obj_set_style_border_color(ta, _theme.border_color, 0);
+    lv_obj_set_style_border_side(ta, LV_BORDER_SIDE_FULL, 0);
+    lv_obj_set_style_pad_top(ta, 4, 0);
+    lv_obj_set_style_pad_right(ta, 4, 0);
+    lv_obj_set_style_pad_left(ta, 4, 0);
+    lv_obj_set_style_radius(ta, _theme.radius, 0);
+    lv_obj_set_style_bg_color(ta, _theme.messages_bg, LV_PART_SCROLLBAR | LV_STATE_DEFAULT);
+    lv_obj_set_style_radius(ta, 0, LV_PART_SCROLLBAR | LV_STATE_DEFAULT);
+    lv_obj_set_scrollbar_mode(ta, LV_SCROLLBAR_MODE_ON);
+    return ta;
+}
+
+void TabletGui::set_flag(lv_obj_t* obj, lv_obj_flag_t flag, bool on) {
+    if (on) {
+        lv_obj_add_flag(obj, flag);
+    } else {
+        lv_obj_remove_flag(obj, flag);
+    }
+}
+
+std::string TabletGui::get_selected_str(lv_obj_t* dropdown) {
+    char buf[32];
+    lv_dropdown_get_selected_str(dropdown, buf, sizeof(buf));
+    return std::string(buf);
+}
+
+void TabletGui::select_menu_option(lv_obj_t* dropdown, const std::string& text) {
+    const char* options = lv_dropdown_get_options(dropdown);
+    std::string opts(options);
+    size_t      pos   = 0;
+    uint32_t    index = 0;
+    while (pos <= opts.size()) {
+        size_t nl  = opts.find('\n', pos);
+        auto   tok = opts.substr(pos, nl == std::string::npos ? std::string::npos : nl - pos);
+        if (tok == text) {
+            lv_dropdown_set_selected(dropdown, index);
+            return;
+        }
+        if (nl == std::string::npos) {
+            break;
+        }
+        pos = nl + 1;
+        index++;
+    }
+}
+
+void TabletGui::add_message(const std::string& line) {
+    if (!_messages) {
+        return;
+    }
+    _messageLines.push_back(line);
+    while (_messageLines.size() > 40) {
+        _messageLines.pop_front();
+    }
+    std::string joined;
+    for (auto& l : _messageLines) {
+        joined += l;
+        joined += '\n';
+    }
+    lv_textarea_set_text(_messages, joined.c_str());
+    lv_textarea_set_cursor_pos(_messages, LV_TEXTAREA_CURSOR_LAST);
+}
+
+void TabletGui::show_overlay(const std::string& name) {
+    for (auto& o : _overlays) {
+        set_flag(o.area, LV_OBJ_FLAG_HIDDEN, o.name != name);
+    }
+}
+
+// ============================================================================
+// Output
+// ============================================================================
+
+void TabletGui::sendCommand(const std::string& msg) {
+    _channel.push(msg);
+    _channel.push((uint8_t)'\n');
+}
+
+void TabletGui::sendRealtimeChar(char c) {
+    _channel.push((uint8_t)c);
+}
+
+// ============================================================================
+// DRO
+// ============================================================================
+
+TabletGui::DRO::DRO(TabletGui& owner, lv_obj_t* parent, char axis, int x, int y, int w, int h) : _owner(owner), _axis(axis) {
+    std::string axisStr(1, axis);
+    owner.make_label(parent, x, y, 32, h, axisStr, owner._f28);
+    _button = owner.basic_button(parent, x + 30, y, w, h, owner._f28);
+    _label  = owner.interior_text(_button, "0.000");
+    _bg_color = lv_obj_get_style_bg_color(_button, 0);
+    lv_obj_add_event_cb(_button, &DRO::onClick, LV_EVENT_CLICKED, this);
+}
+
+void TabletGui::DRO::set(const std::string& value) {
+    float f = 0;
+    sscanf(value.c_str(), "%f", &f);
+    lv_label_set_text(_label, _owner.format_dro(_axis, f).c_str());
+}
+
+std::string TabletGui::DRO::get() const {
+    return lv_label_get_text(_label);
+}
+
+void TabletGui::DRO::home() {
+    _owner.sendCommand(std::string("$H") + _axis);
+}
+
+void TabletGui::DRO::goto_(const std::string& value) {
+    set(value);
+    _owner.goto_axis_pos(_axis, value);
+}
+
+void TabletGui::DRO::set_wco(const std::string& value) {
+    set(value);
+    _owner.set_axis_wco(_axis, value);
+}
+
+void TabletGui::DRO::highlight() {
+    lv_obj_set_style_bg_color(_button, _owner._theme.highlight_bg, 0);
+}
+
+void TabletGui::DRO::lowlight() {
+    lv_obj_set_style_bg_color(_button, _bg_color, 0);
+}
+
+void TabletGui::DRO::arm(bool armed) {
+    set_flag(_button, LV_OBJ_FLAG_CLICKABLE, armed);
+}
+
+void TabletGui::DRO::onClick(lv_event_t* e) {
+    auto* self = static_cast<DRO*>(lv_event_get_user_data(e));
+    self->_owner._numpad.attach(*self, 9);
+}
+
+// ============================================================================
+// Numpad
+// ============================================================================
+
+void TabletGui::Numpad::build(TabletGui& owner, lv_obj_t* container, const lv_font_t* font) {
+    _owner = &owner;
+    _font  = font;
+
+    _overlay = lv_obj_create(container);
+    lv_obj_set_pos(_overlay, 0, 0);
+    lv_obj_set_size(_overlay, lv_obj_get_width(container), lv_obj_get_height(container));
+    lv_obj_set_style_bg_opa(_overlay, 0, 0);
+    lv_obj_set_scrollbar_mode(_overlay, LV_SCROLLBAR_MODE_OFF);
+
+    _background = lv_obj_create(_overlay);
+    lv_obj_set_pos(_background, 70, 114);
+    lv_obj_set_size(_background, 600, 330);
+    lv_obj_set_scrollbar_mode(_background, LV_SCROLLBAR_MODE_OFF);
+    lv_obj_set_style_bg_color(_background, owner._theme.numpad_bg, 0);
+
+    static const int32_t cols[] = { 100, 100, 100, 100, 110, LV_GRID_TEMPLATE_LAST };
+    static const int32_t rows[] = { 56, 0, 48, 48, 48, 48, LV_GRID_TEMPLATE_LAST };
+    lv_obj_set_grid_dsc_array(_background, cols, rows);
+
+    makeButtons();
+
+    // make_display(col=1, row=0)
+    lv_obj_t* ta = lv_textarea_create(_background);
+    lv_textarea_set_text(ta, "0");
+    lv_obj_set_style_text_align(ta, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_set_scrollbar_mode(ta, LV_SCROLLBAR_MODE_OFF);
+    lv_obj_set_style_text_font(ta, _font, 0);
+    lv_obj_set_style_text_color(ta, owner._theme.fg, 0);
+    lv_obj_set_style_bg_color(ta, owner._theme.highlight_bg, 0);
+    lv_obj_set_style_radius(ta, 8, 0);
+    lv_obj_set_style_border_width(ta, 1, 0);
+    lv_obj_set_style_border_color(ta, owner._theme.border_color, 0);
+    lv_obj_set_grid_cell(ta, LV_GRID_ALIGN_STRETCH, 1, 2, LV_GRID_ALIGN_STRETCH, 0, 1);
+    static lv_style_t cursorStyle;
+    lv_style_init(&cursorStyle);
+    lv_style_set_border_color(&cursorStyle, owner._theme.border_color);
+    lv_obj_add_style(ta, &cursorStyle, LV_PART_CURSOR | LV_STATE_FOCUSED);
+    _display = ta;
+
+    hide();
+}
+
+lv_obj_t* TabletGui::Numpad::makeBasicButton(const char* text, int col, int row, lv_color_t color, bool clickable) {
+    lv_obj_t* obj = lv_obj_create(_background);
+    lv_obj_set_grid_cell(obj, LV_GRID_ALIGN_STRETCH, col, 1, LV_GRID_ALIGN_STRETCH, row, 1);
+    lv_obj_set_scrollbar_mode(obj, LV_SCROLLBAR_MODE_OFF);
+    if (clickable) {
+        lv_obj_set_style_bg_color(obj, _owner->_theme.bg, 0);
+        lv_obj_add_event_cb(obj, &Numpad::onButton, LV_EVENT_CLICKED, this);
+        lv_obj_set_style_border_width(obj, 1, 0);
+    } else {
+        lv_obj_set_style_bg_opa(obj, 0, 0);
+        lv_obj_set_style_border_width(obj, 0, 0);
+    }
+    lv_obj_t* label = lv_label_create(obj);
+    lv_label_set_text(label, text);
+    lv_obj_set_style_text_font(label, _font, 0);
+    lv_obj_center(label);
+    lv_obj_set_style_text_color(label, color, 0);
+    return obj;
+}
+
+void TabletGui::Numpad::makeButtons() {
+    lv_color_t red   = lv_palette_darken(LV_PALETTE_RED, 3);
+    lv_color_t green = lv_palette_darken(LV_PALETTE_GREEN, 3);
+    lv_color_t fg    = _owner->_theme.fg;
+
+    makeBasicButton("Goto", 0, 0, red, true);
+    makeBasicButton(LV_SYMBOL_HOME, 3, 0, red, true);
+    makeBasicButton("Set", 4, 0, red, true);
+
+    makeBasicButton("1", 0, 2, fg, true);
+    makeBasicButton("2", 1, 2, fg, true);
+    makeBasicButton("3", 2, 2, fg, true);
+    makeBasicButton(LV_SYMBOL_BACKSPACE, 4, 2, fg, true);
+
+    makeBasicButton("4", 0, 3, fg, true);
+    makeBasicButton("5", 1, 3, fg, true);
+    makeBasicButton("6", 2, 3, fg, true);
+    makeBasicButton(LV_SYMBOL_LEFT, 3, 3, fg, true);
+    makeBasicButton("Clear", 4, 3, fg, true);
+
+    makeBasicButton("7", 0, 4, fg, true);
+    makeBasicButton("8", 1, 4, fg, true);
+    makeBasicButton("9", 2, 4, fg, true);
+    makeBasicButton(LV_SYMBOL_RIGHT, 3, 4, fg, true);
+    makeBasicButton("Get", 4, 4, green, true);
+
+    makeBasicButton("+-", 0, 5, fg, true);
+    makeBasicButton("0", 1, 5, fg, true);
+    makeBasicButton(".", 2, 5, fg, true);
+    makeBasicButton("Cancel", 4, 5, red, true);
+}
+
+void TabletGui::Numpad::show() {
+    set_flag(_overlay, LV_OBJ_FLAG_HIDDEN, false);
+}
+
+void TabletGui::Numpad::hide() {
+    set_flag(_overlay, LV_OBJ_FLAG_HIDDEN, true);
+}
+
+void TabletGui::Numpad::attach(DRO& dro, int max_digits) {
+    _dro        = &dro;
+    lv_textarea_set_text(_display, "0");
+    _max_digits = max_digits;
+    lv_obj_add_state(_display, LV_STATE_FOCUSED);
+    _dro->highlight();
+    show();
+}
+
+void TabletGui::Numpad::detach() {
+    if (_dro) {
+        _dro->lowlight();
+    }
+    hide();
+}
+
+void TabletGui::Numpad::onButton(lv_event_t* e) {
+    auto* self = static_cast<Numpad*>(lv_event_get_user_data(e));
+    self->handleButton(lv_event_get_target_obj(e));
+}
+
+void TabletGui::Numpad::handleButton(lv_obj_t* btn) {
+    lv_obj_t*   label = lv_obj_get_child(btn, 0);
+    const char* text  = lv_label_get_text(label);
+
+    std::string current = lv_textarea_get_text(_display);
+
+    auto isAllDigits = [](const std::string& s) {
+        if (s.empty()) {
+            return false;
+        }
+        for (char c : s) {
+            if (!isdigit((unsigned char)c)) {
+                return false;
+            }
+        }
+        return true;
+    };
+
+    lv_obj_add_state(_display, LV_STATE_FOCUSED);
+
+    if (isAllDigits(text)) {
+        if ((int)current.size() < _max_digits) {
+            if (current == "0" && lv_textarea_get_cursor_pos(_display) == 1) {
+                lv_textarea_set_text(_display, text);
+            } else {
+                lv_textarea_add_text(_display, text);
+            }
+        }
+    } else if (strcmp(text, ".") == 0) {
+        if (current.find('.') == std::string::npos) {
+            lv_textarea_add_text(_display, text);
+        }
+    } else if (strcmp(text, LV_SYMBOL_BACKSPACE) == 0) {
+        if (current.size() == 1) {
+            lv_textarea_set_text(_display, "0");
+        } else {
+            lv_textarea_delete_char(_display);
+        }
+    } else if (strcmp(text, LV_SYMBOL_LEFT) == 0) {
+        lv_textarea_cursor_left(_display);
+    } else if (strcmp(text, LV_SYMBOL_RIGHT) == 0) {
+        lv_textarea_cursor_right(_display);
+    } else if (strcmp(text, "Clear") == 0) {
+        lv_textarea_set_text(_display, "0");
+    } else if (strcmp(text, "+-") == 0) {
+        if (!current.empty() && current[0] == '-') {
+            lv_textarea_set_text(_display, current.substr(1).c_str());
+        } else {
+            lv_textarea_set_text(_display, ("-" + current).c_str());
+        }
+    } else if (strcmp(text, "Set") == 0) {
+        _dro->set_wco(current);
+        detach();
+    } else if (strcmp(text, "Goto") == 0) {
+        _dro->goto_(current);
+        detach();
+    } else if (strcmp(text, "Get") == 0) {
+        lv_textarea_set_text(_display, _dro->get().c_str());
+    } else if (strcmp(text, "Cancel") == 0) {
+        detach();
+    } else if (strcmp(text, LV_SYMBOL_HOME) == 0) {
+        _dro->home();
+        detach();
+    }
+}
+
+// ============================================================================
+// Run/Stop buttons
+// ============================================================================
+
+void TabletGui::set_run_button(lv_obj_t* btn, const lv_color_t* color, const std::string& text) {
+    lv_obj_t* label = lv_obj_get_child(btn, 0);
+    lv_label_set_text(label, text.c_str());
+    lv_obj_set_style_bg_color(btn, color ? *color : _theme.run_disabled_bg, 0);
+    // Faithful to the Python original: set_run_button() clickability is
+    // `color != gray`, and `gray` (a specific named theme color) is never
+    // actually passed as `color` by any caller in the whole state
+    // machine -- so this condition is always true in practice. Simplified
+    // to "always clickable" rather than reproducing a comparison that
+    // never evaluates false.
+    set_flag(btn, LV_OBJ_FLAG_CLICKABLE, true);
+}
+
+void TabletGui::set_left_button(const lv_color_t* color, const std::string& text, RunAction action) {
+    set_run_button(_btnStart, color, text);
+    _leftAction = action;
+}
+
+void TabletGui::set_right_button(const lv_color_t* color, const std::string& text, RunAction action) {
+    set_run_button(_btnStop, color, text);
+    _rightAction = action;
+}
+
+void TabletGui::runAction(RunAction action) {
+    switch (action) {
+        case RunAction::Unlock:
+            sendCommand("$X");
+            break;
+        case RunAction::StopAndRecover:
+            stopAndRecover();
+            break;
+        case RunAction::Resume:
+            sendRealtimeChar('~');
+            break;
+        case RunAction::Pause:
+            sendRealtimeChar('!');
+            break;
+        case RunAction::None:
+        default:
+            break;
+    }
+}
+
+void TabletGui::onGoClick(lv_event_t* e) {
+    auto* self = static_cast<TabletGui*>(lv_event_get_user_data(e));
+    self->runAction(self->_leftAction);
+}
+
+void TabletGui::onStopClick(lv_event_t* e) {
+    auto* self = static_cast<TabletGui*>(lv_event_get_user_data(e));
+    self->runAction(self->_rightAction);
+}
+
+// ============================================================================
+// Top bar / menu
+// ============================================================================
+
+void TabletGui::onMenuChanged(lv_event_t* e) {
+    auto*       self = static_cast<TabletGui*>(lv_event_get_user_data(e));
+    lv_obj_t*   obj   = lv_event_get_target_obj(e);
+    std::string name  = get_selected_str(obj);
+    if (name == "Home") {
+        self->sendCommand("$H");
+    } else if (name == "Jog") {
+        self->show_overlay("jog");
+    } else if (name == "Files") {
+        self->show_overlay("files");
+    } else if (name == "Probe") {
+        // Not implemented in the Python original either.
+    } else if (name == "Unlock") {
+        self->sendCommand("$X");
+    } else if (name == "Reset") {
+        self->sendRealtimeChar('\x18');
+    }
+}
+
+// ============================================================================
+// DRO row / units
+// ============================================================================
+
+bool TabletGui::in_inches() const {
+    return std::string(lv_label_get_text(_units)) == "Inch";
+}
+
+bool TabletGui::is_rotary(char axis) {
+    return axis == 'A' || axis == 'B' || axis == 'C';
+}
+
+std::vector<float> TabletGui::linear_dro_values() const {
+    std::vector<float> values;
+    for (int i = 0; i < 3 && i < (int)_dros.size(); i++) {
+        float f = 0;
+        sscanf(_dros[i]->get().c_str(), "%f", &f);
+        if (in_inches()) {
+            f *= 25.4f;
+        }
+        values.push_back(f);
+    }
+    return values;
+}
+
+std::string TabletGui::format_dro(char axis, float value) const {
+    char buf[32];
+    if (is_rotary(axis)) {
+        snprintf(buf, sizeof(buf), "%.2f", value);
+    } else if (in_inches()) {
+        snprintf(buf, sizeof(buf), "%.4f", value / 25.4f);
+    } else {
+        snprintf(buf, sizeof(buf), "%.3f", value);
+    }
+    return buf;
+}
+
+void TabletGui::reformat_dros(const std::vector<float>& values) {
+    for (size_t i = 0; i < values.size() && i < _dros.size(); i++) {
+        _dros[i]->set(std::to_string(values[i]));
+    }
+}
+
+void TabletGui::set_units(const std::string& gmode) {
+    bool inches = in_inches();
+    if (inches && gmode == "G21") {
+        auto values = linear_dro_values();
+        lv_label_set_text(_units, "mm");
+        reformat_dros(values);
+        set_inc_buttons(gmode);
+    } else if (!inches && gmode == "G20") {
+        auto values = linear_dro_values();
+        lv_label_set_text(_units, "Inch");
+        reformat_dros(values);
+        set_inc_buttons(gmode);
+    }
+}
+
+void TabletGui::set_axis_wco(char axis, const std::string& coord) {
+    sendCommand(std::string("G10 L20 P0 ") + axis + coord);
+}
+
+void TabletGui::goto_axis_pos(char axis, const std::string& coord) {
+    sendCommand(std::string("G0 ") + axis + coord);
+}
+
+void TabletGui::onToggleUnits(lv_event_t* e) {
+    auto* self = static_cast<TabletGui*>(lv_event_get_user_data(e));
+    // Faithful to the Python original's toggle_units(), which has a
+    // latent bug: both branches of its ternary send 'G21', so this never
+    // actually toggles anything. Ported as-is.
+    self->sendCommand("G21");
+}
+
+// ============================================================================
+// Zeroing row
+// ============================================================================
+
+void TabletGui::onZeroButton(lv_event_t* e) {
+    auto*       self  = static_cast<TabletGui*>(lv_event_get_user_data(e));
+    lv_obj_t*   obj    = lv_event_get_target_obj(e);
+    lv_obj_t*   label  = lv_obj_get_child(obj, 0);
+    const char* text   = lv_label_get_text(label);
+    if (strlen(text) < 2) {
+        return;
+    }
+    char axis = text[0];
+    if (text[1] == '=') {
+        self->set_axis_wco(axis, "0");
+    } else if (text[0] == '>') {
+        // ">A0"-style buttons: axis is the second character.
+        self->goto_axis_pos(text[1], "0");
+    }
+}
+
+// ============================================================================
+// Jog grid
+// ============================================================================
+
+void TabletGui::set_inc_buttons(const std::string& gmode) {
+    int offset = (gmode == "G20") ? 0 : 1;
+    for (int i = 0; i < 3; i++) {
+        for (int j = 0; j < 4; j++) {
+            lv_obj_t* label = lv_obj_get_child(_jog_buttons[i][j], 0);
+            lv_label_set_text(label, jog_increments[i][j + offset]);
+        }
+    }
+}
+
+void TabletGui::onJogButton(lv_event_t* e) {
+    auto*       self  = static_cast<TabletGui*>(lv_event_get_user_data(e));
+    lv_obj_t*   obj    = lv_event_get_target_obj(e);
+    lv_obj_t*   label  = lv_obj_get_child(obj, 0);
+    std::string text   = lv_label_get_text(label);
+    std::string dist    = get_selected_str(self->_jog_distance);
+    self->sendCommand("$J=G91F1000" + text + dist);
+}
+
+void TabletGui::onIncButton(lv_event_t* e) {
+    auto*       self = static_cast<TabletGui*>(lv_event_get_user_data(e));
+    lv_obj_t*   obj   = lv_event_get_target_obj(e);
+    lv_obj_t*   label = lv_obj_get_child(obj, 0);
+    std::string text  = lv_label_get_text(label);
+    self->select_menu_option(self->_jog_distance, text);
+}
+
+void TabletGui::set_wcs(const std::string& new_wcs) {
+    select_menu_option(_wcs, new_wcs);
+}
+
+void TabletGui::onWcsChanged(lv_event_t* e) {
+    auto*       self = static_cast<TabletGui*>(lv_event_get_user_data(e));
+    lv_obj_t*   obj   = lv_event_get_target_obj(e);
+    std::string name  = get_selected_str(obj);
+    self->sendCommand(name);
+}
+
+void TabletGui::onHomeAll(lv_event_t* e) {
+    static_cast<TabletGui*>(lv_event_get_user_data(e))->sendCommand("$H");
+}
+
+// ============================================================================
+// Files / GCode preview
+// ============================================================================
+
+void TabletGui::requestFileList() {
+    sendCommand("$Files/ListGCode=" + _dirName);
+}
+
+void TabletGui::dirDown(const std::string& name) {
+    _dirName += "/" + name;
+    _dirLevel++;
+    requestFileList();
+}
+
+void TabletGui::dirUp() {
+    if (_dirLevel) {
+        auto pos = _dirName.rfind('/');
+        if (pos != std::string::npos) {
+            _dirName = _dirName.substr(0, pos);
+            _dirLevel--;
+        }
+    } else {
+        _dirLevel = 0;
+        _dirName  = "/sd";
+    }
+    requestFileList();
+}
+
+void TabletGui::requestFilePreview(const std::string& name, int firstline) {
+    lv_table_set_cell_value(_gcode, 0, 0, "Get");
+    lv_table_set_cell_value(_gcode, 0, 1, name.c_str());
+    uint32_t rows = lv_table_get_row_count(_gcode);
+    for (uint32_t i = 1; i < rows; i++) {
+        lv_table_set_cell_value(_gcode, i, 0, "");
+        lv_table_set_cell_value(_gcode, i, 1, "");
+    }
+    static constexpr int nlines   = 10;
+    int                  lastline = firstline + nlines;
+    sendCommand("$File/ShowSome=" + std::to_string(firstline) + ":" + std::to_string(lastline) + "," + name);
+}
+
+void TabletGui::loadFile(const std::string& name) {
+    _loadedFile = _dirName + "/" + name;
+    requestFilePreview(_loadedFile, 0);
+    setRunControls();
+}
+
+void TabletGui::setRunControls() {
+    // gui.py's setRunControls() is only ever called from Idle-state
+    // handling and loadFile(); with a file loaded and the machine Idle,
+    // the left ("go") button runs it.
+    if (!_loadedFile.empty()) {
+        set_left_button(&_theme.green, LV_SYMBOL_PLAY, RunAction::None);
+    }
+}
+
+void TabletGui::onFilesTableChanged(lv_event_t* e) {
+    auto*    self = static_cast<TabletGui*>(lv_event_get_user_data(e));
+    lv_obj_t* obj  = lv_event_get_target_obj(e);
+    uint32_t  row, col;
+    lv_table_get_selected_cell(obj, &row, &col);
+    if (row == 0) {
+        self->requestFileList();
+        return;
+    }
+    const char* sizeCell = lv_table_get_cell_value(obj, row, 2);
+    bool        isdir    = !sizeCell || sizeCell[0] == '\0';
+    const char* nameCell = lv_table_get_cell_value(obj, row, 1);
+    if (!nameCell || nameCell[0] == '\0') {
+        return;
+    }
+    std::string name = nameCell;
+    if (name == ".. (Up)") {
+        self->dirUp();
+    } else if (isdir) {
+        self->dirDown(name);
+    } else {
+        self->loadFile(name);
+    }
+}
+
+void TabletGui::onFilesList(const std::vector<FileInfo>& files) {
+    int toprows = _dirLevel ? 2 : 1;
+    lv_table_set_row_count(_filestable, toprows + files.size());
+    lv_table_set_cell_ctrl(_filestable, 0, 0, LV_TABLE_CELL_CTRL_MERGE_RIGHT);
+    lv_table_set_cell_value(_filestable, 0, 0, ("Files in " + _dirName).c_str());
+    if (toprows == 2) {
+        lv_table_set_cell_value(_filestable, 1, 0, LV_SYMBOL_DIRECTORY);
+        lv_table_set_cell_value(_filestable, 1, 1, ".. (Up)");
+        lv_table_set_cell_value(_filestable, 1, 2, "");
+    }
+    for (size_t i = 0; i < files.size(); i++) {
+        uint32_t row = toprows + i;
+        lv_table_set_cell_value(_filestable, row, 0, files[i].size == -1 ? LV_SYMBOL_DIRECTORY : LV_SYMBOL_FILE);
+        lv_table_set_cell_value(_filestable, row, 1, files[i].name.c_str());
+        lv_table_set_cell_value(_filestable, row, 2, files[i].size == -1 ? "" : std::to_string(files[i].size).c_str());
+    }
+}
+
+void TabletGui::onFileLines(int firstLine, const std::vector<std::string>& lines, const std::string& path) {
+    lv_table_set_cell_value(_gcode, 0, 0, "GCode");
+    lv_table_set_cell_value(_gcode, 0, 1, path.empty() ? "Preview" : ("from " + path).c_str());
+    for (size_t i = 0; i < lines.size(); i++) {
+        lv_table_set_cell_value(_gcode, i + 1, 0, std::to_string(i + firstLine).c_str());
+        lv_table_set_cell_value(_gcode, i + 1, 1, lines[i].c_str());
+    }
+}
+
+// ============================================================================
+// Connection watchdog (fnc_is_connected()/set_disconnected_state()/etc.)
+// ============================================================================
+
+uint32_t TabletGui::milliseconds() {
+    return uint32_t(esp_timer_get_time() / 1000);
+}
+
+void TabletGui::request_status_report() {
+    sendRealtimeChar('\x11');  // XON
+    sendRealtimeChar('\x0c');  // Ctrl-L, disable echo
+    sendRealtimeChar('?');
+    _next_ping_ms = milliseconds() + ping_interval_ms;
+}
+
+void TabletGui::set_disconnected_state() {
+    lv_label_set_text(_state_name, "N/C");
+    for (auto* dro : _dros) {
+        dro->arm(false);
+    }
+    set_left_button(nullptr, "", RunAction::None);
+    set_right_button(nullptr, "", RunAction::None);
+    _next_ping_ms = milliseconds() + ping_interval_ms;
+    _connected    = false;
+}
+
+bool TabletGui::fnc_is_connected() {
+    uint32_t now = milliseconds();
+    if (_starting) {
+        _starting      = false;
+        _disconnect_ms = now + (disconnect_interval_ms - ping_interval_ms);
+        request_status_report();
+        return false;
+    }
+    if (int32_t(now - _disconnect_ms) >= 0) {
+        _next_ping_ms  = now + ping_interval_ms;
+        _disconnect_ms = now + disconnect_interval_ms;
+        return false;
+    }
+    if (int32_t(now - _next_ping_ms) >= 0) {
+        request_status_report();
+    }
+    return true;
+}
+
+void TabletGui::update_rx_time() {
+    uint32_t now   = milliseconds();
+    _next_ping_ms  = now + ping_interval_ms;
+    _disconnect_ms = now + disconnect_interval_ms;
+}
+
+void TabletGui::stopAndRecover() {
+    sendRealtimeChar('\x18');  // Ctrl-X soft reset
+    sendCommand("$G");         // requestModes()
+}
+
+void TabletGui::poll() {
+    // LCDChannel::init() (and so TabletGui::build(), and so this poll(),
+    // via lvglServiceTask starting concurrently with the rest of setup())
+    // runs from Console.init(), well before config->load() -- `config`
+    // (extern MachineConfig*) is only assigned inside that load. Sending
+    // a realtime char (request_status_report()'s '?', among others)
+    // before then crashes: Channel::push() executes realtime chars
+    // synchronously, straight into report_realtime_status()/get_mpos(),
+    // which dereference axis config that doesn't exist yet. Wait for it.
+    if (!config) {
+        return;
+    }
+    bool connected = fnc_is_connected();
+    if (!connected && _connected) {
+        set_disconnected_state();
+    }
+    _connected = connected;
+}
+
+// ============================================================================
+// GrblParserCallback
+// ============================================================================
+
+void TabletGui::update_state(const GrblState& state) {
+    update_rx_time();
+    _connected = true;
+
+    bool canClick = true;
+    if (!state.stateName.empty()) {
+        lv_label_set_text(_state_name, state.stateName.c_str());
+        canClick = state.stateName != "Run" && state.stateName != "Hold";
+        for (auto* dro : _dros) {
+            dro->arm(canClick);
+        }
+        if (state.stateName == "Sleep") {
+            set_left_button(nullptr, "", RunAction::None);
+            set_right_button(&_theme.red, "Reset", RunAction::StopAndRecover);
+        } else if (state.stateName == "Alarm") {
+            set_left_button(&_theme.yellow, "Unlock", RunAction::Unlock);
+            set_right_button(&_theme.red, "Reset", RunAction::StopAndRecover);
+        } else if (state.stateName == "Idle") {
+            setRunControls();
+        } else if (state.stateName == "Door1") {
+            set_left_button(nullptr, "", RunAction::None);
+            set_right_button(&_theme.red, "Stop", RunAction::StopAndRecover);
+        } else if (state.stateName == "Door0" || state.stateName == "Hold") {
+            set_left_button(&_theme.green, "Resume", RunAction::Resume);
+            set_right_button(&_theme.red, "Stop", RunAction::StopAndRecover);
+        } else if (state.stateName == "Run") {
+            if (_previous_state == "Idle") {
+                _startTime = milliseconds();
+            } else {
+                uint32_t elapsed = (milliseconds() - _startTime) / 1000;
+                char     buf[16];
+                snprintf(buf, sizeof(buf), "%u:%02u", elapsed / 60, elapsed % 60);
+                lv_label_set_text(_runtime, buf);
+            }
+            set_left_button(nullptr, LV_SYMBOL_PLAY, RunAction::None);
+            set_right_button(&_theme.red, LV_SYMBOL_PAUSE, RunAction::Pause);
+        } else if (state.stateName == "Home") {
+            set_left_button(nullptr, LV_SYMBOL_PLAY, RunAction::None);
+            set_right_button(&_theme.red, LV_SYMBOL_STOP, RunAction::StopAndRecover);
+        } else if (state.stateName == "Jog") {
+            set_left_button(nullptr, LV_SYMBOL_PLAY, RunAction::None);
+            set_right_button(&_theme.red, LV_SYMBOL_PAUSE, RunAction::Pause);
+        } else if (state.stateName == "Check") {
+            set_left_button(nullptr, LV_SYMBOL_PLAY, RunAction::None);
+            set_right_button(&_theme.red, LV_SYMBOL_STOP, RunAction::StopAndRecover);
+        }
+        _previous_state = state.stateName;
+    }
+
+    static std::vector<float> wco(6, 0.0f);
+    if (!state.wco.empty()) {
+        wco = state.wco;
+        wco.resize(6, 0.0f);
+    }
+    if (!state.wpos.empty()) {
+        for (size_t i = 0; i < state.wpos.size() && i < _dros.size(); i++) {
+            _dros[i]->set(std::to_string(state.wpos[i]));
+        }
+    }
+    if (!state.mpos.empty()) {
+        for (size_t i = 0; i < state.mpos.size() && i < _dros.size(); i++) {
+            float w = state.mpos[i] - (i < wco.size() ? wco[i] : 0.0f);
+            _dros[i]->set(std::to_string(w));
+        }
+    }
+}
+
+void TabletGui::update_modal(const GrblModal& modal) {
+    if (!modal.distance.empty()) {
+        lv_obj_t* label = lv_obj_get_child(_distance_mode, 0);
+        lv_label_set_text(label, modal.distance.c_str());
+        lv_obj_set_style_text_color(label, modal.distance == "G90" ? _theme.fg : _theme.red, 0);
+    }
+    if (!modal.units.empty()) {
+        set_units(modal.units);
+    }
+    if (!modal.wcs.empty()) {
+        set_wcs(modal.wcs);
+    }
+}
+
+void TabletGui::refresh_files() {
+    requestFileList();
+}
+
+void TabletGui::handle_soft_reset() {
+    // Matches the Python original: just a debug print, nothing else.
+}
+
+void TabletGui::handle_hard_reset() {
+    set_disconnected_state();
+}
+
+void TabletGui::handle_error(const std::string& msg) {
+    add_message(msg);
+}
+
+void TabletGui::probe_failed(const std::string& msg) {
+    add_message(msg);
+}
+
+void TabletGui::handle_json(const std::string& msg) {
+    _json.parse_line(msg);
+}
+
+// ============================================================================
+// Line input (LCDChannel::write() -> here)
+// ============================================================================
+
+bool TabletGui::handleLine(const std::string& line) {
+    if (line.empty()) {
+        return true;
+    }
+    if (_grbl.handle_message(line)) {
+        return true;
+    }
+    add_message(line);
+    return false;
+}
+
+// ============================================================================
+// build() -- ported from gui.py's module-level widget construction
+// ============================================================================
+
+void TabletGui::build(lv_obj_t* screen) {
+    _theme = makeDarkTheme();
+
+    lv_obj_set_scrollbar_mode(screen, LV_SCROLLBAR_MODE_OFF);
+    lv_obj_set_style_bg_opa(screen, 0, 0);
+
+    // ---- Run/status bar ----
+    _run_area = make_area(screen, 0, 0, WIDTH, 70, _theme.run_bg);
+
+    _btnStart = basic_button(_run_area, 238, 11, 160, 50, _f28);
+    lv_obj_set_style_bg_color(_btnStart, _theme.disabled_bg, 0);
+    lv_obj_remove_flag(_btnStart, LV_OBJ_FLAG_CLICKABLE);
+    interior_text(_btnStart, "");
+    lv_obj_add_event_cb(_btnStart, &TabletGui::onGoClick, LV_EVENT_CLICKED, this);
+
+    _btnStop = basic_button(_run_area, 406, 11, 160, 50, _f28);
+    lv_obj_set_style_bg_color(_btnStop, _theme.disabled_bg, 0);
+    lv_obj_remove_flag(_btnStop, LV_OBJ_FLAG_CLICKABLE);
+    interior_text(_btnStop, "");
+    lv_obj_add_event_cb(_btnStop, &TabletGui::onStopClick, LV_EVENT_CLICKED, this);
+
+    set_left_button(nullptr, LV_SYMBOL_PLAY, RunAction::None);
+    set_right_button(nullptr, LV_SYMBOL_STOP, RunAction::None);
+
+    _ddmenu = make_dropdown(_run_area, 681, 11, 111, 50, "Jog\nFiles\nProbe\nUnlock\nReset", _f28, false);
+    lv_dropdown_set_text(_ddmenu, "Menu");
+    lv_obj_add_event_cb(_ddmenu, &TabletGui::onMenuChanged, LV_EVENT_VALUE_CHANGED, this);
+
+    _state_name = make_label(_run_area, 10, 10, 220, 50, "N/C", _f28);
+    _runtime    = make_label(_run_area, 579, 10, 92, 50, "0:00", _f28);
+
+    // ---- DRO bar ----
+    _dro_area = make_area(screen, 0, 70, WIDTH, 65, _theme.dro_bg);
+
+    // ---- Overlays ----
+    static constexpr int overlay_y = 135;
+    static constexpr int overlay_h = HEIGHT - overlay_y;
+    _jog_overlay   = make_area(screen, 0, overlay_y, WIDTH, overlay_h, _theme.jog_bg);
+    _overlays.push_back({ "jog", _jog_overlay });
+    _files_overlay = make_area(screen, 0, overlay_y, WIDTH, overlay_h, _theme.files_bg);
+    _overlays.push_back({ "files", _files_overlay });
+    show_overlay("jog");
+
+    _units = make_button("mm", _dro_area, 7, 7, 71, 50, _f28, &TabletGui::onToggleUnits);
+
+    _dros.push_back(new DRO(*this, _dro_area, 'X', 96, 10, 140, 45));
+    _dros.push_back(new DRO(*this, _dro_area, 'Y', 276, 10, 140, 45));
+    _dros.push_back(new DRO(*this, _dro_area, 'Z', 458, 10, 140, 45));
+    _dros.push_back(new DRO(*this, _dro_area, 'A', 634, 10, 130, 45));
+
+    // ---- Zeroing row (zeroing_h is 0 in the Python original -- kept for
+    // fidelity, it's an invisible/collapsed row) ----
+    static constexpr int zeroing_y = 0;
+    static constexpr int zeroing_h = 0;
+    lv_obj_t*             zeroing_area = make_area(_jog_overlay, 0, zeroing_y, WIDTH, zeroing_h, _theme.zeroing_bg);
+    static const int32_t  zeroingCols[] = { 84, 78, 80, 78, 80, 78, 80, 72, 72, LV_GRID_TEMPLATE_LAST };
+    static const int32_t  zeroingRows[] = { 45, LV_GRID_TEMPLATE_LAST };
+    lv_obj_set_grid_dsc_array(zeroing_area, zeroingCols, zeroingRows);
+    lv_obj_set_style_pad_all(zeroing_area, 3, 0);
+    make_grid_button("X=0", zeroing_area, 1, 0, &TabletGui::onZeroButton);
+    make_grid_button(">X0", zeroing_area, 2, 0, &TabletGui::onZeroButton);
+    make_grid_button("Y=0", zeroing_area, 3, 0, &TabletGui::onZeroButton);
+    make_grid_button(">Y0", zeroing_area, 4, 0, &TabletGui::onZeroButton);
+    make_grid_button("Z=0", zeroing_area, 5, 0, &TabletGui::onZeroButton);
+    make_grid_button(">Z0", zeroing_area, 6, 0, &TabletGui::onZeroButton);
+    make_grid_button("A=0", zeroing_area, 7, 0, &TabletGui::onZeroButton);
+    make_grid_button(">A0", zeroing_area, 8, 0, &TabletGui::onZeroButton);
+
+    // homing_area is entirely commented out in the Python original --
+    // not ported (see the file header comment). homing_h is 0.
+    static constexpr int homing_y = zeroing_y + zeroing_h;
+    static constexpr int homing_h = 0;
+
+    // ---- Jog grid ----
+    static constexpr int jog_grid_y = homing_y + homing_h;
+    static constexpr int jog_grid_h = 172;
+    _jog_grid = make_area(_jog_overlay, 0, jog_grid_y, WIDTH, jog_grid_h, _theme.jog_bg);
+    static const int32_t jogCols[] = { 118, 118, 118, 118, 60, 60, 60, 60, LV_GRID_TEMPLATE_LAST };
+    static const int32_t jogRows[] = { 53, 53, 53, LV_GRID_TEMPLATE_LAST };
+    lv_obj_set_grid_dsc_array(_jog_grid, jogCols, jogRows);
+    lv_obj_set_style_pad_all(_jog_grid, 3, 0);
+    lv_obj_set_style_pad_row(_jog_grid, 4, 0);
+    lv_obj_set_style_bg_opa(_jog_grid, 0, 0);
+    lv_obj_set_style_border_width(_jog_grid, 0, 0);
+
+    make_grid_button("Y+", _jog_grid, 1, 0, &TabletGui::onJogButton);
+    make_grid_button("Z+", _jog_grid, 3, 0, &TabletGui::onJogButton);
+    make_grid_button("X-", _jog_grid, 0, 1, &TabletGui::onJogButton);
+    make_grid_button("X+", _jog_grid, 2, 1, &TabletGui::onJogButton);
+    make_grid_button("Y-", _jog_grid, 1, 2, &TabletGui::onJogButton);
+    make_grid_button("Z-", _jog_grid, 3, 2, &TabletGui::onJogButton);
+
+    for (int i = 0; i < 3; i++) {
+        for (int j = 0; j < 4; j++) {
+            lv_obj_t* btn = make_grid_button(jog_increments[i][j + 1], _jog_grid, j + 4, i, &TabletGui::onIncButton);
+            lv_obj_set_style_text_font(lv_obj_get_child(btn, 0), _f24, 0);
+            _jog_buttons[i][j] = btn;
+        }
+    }
+
+    _distance_mode = make_grid_button("G90", _jog_grid, 0, 2);
+
+    _wcs = make_dropdown(_jog_grid, 8, 6, 72, 45, "G54\nG55\nG56\nG57\nG58\nG59", _f28, false);
+    lv_obj_add_event_cb(_wcs, &TabletGui::onWcsChanged, LV_EVENT_VALUE_CHANGED, this);
+
+    make_grid_button(LV_SYMBOL_HOME, _jog_grid, 1, 1, &TabletGui::onHomeAll);
+
+    _jog_distance = make_dropdown(_jog_grid, 394, 69, 111, 44,
+                                   ".001\n.003\n.005\n.01\n.03\n.05\n.1\n.3\n.5\n1\n3\n5\n10\n30\n50\n100\n300\n500", _f28, true);
+    lv_dropdown_set_dir(_jog_distance, LV_DIR_RIGHT);
+    lv_obj_set_grid_cell(_jog_distance, LV_GRID_ALIGN_STRETCH, 3, 1, LV_GRID_ALIGN_STRETCH, 1, 1);
+
+    // ---- Messages ----
+    static constexpr int message_y = jog_grid_y + jog_grid_h;
+    static constexpr int message_h = overlay_h - message_y;
+    _messages = make_message_box(_jog_overlay, "Messages", 0, message_y, WIDTH, message_h, _f18);
+
+    // ---- Files / GCode preview (files_overlay) ----
+    static constexpr int gcode_x = WIDTH / 2;
+    static constexpr int gcode_w = WIDTH - gcode_x;
+
+    _filestable = lv_table_create(_files_overlay);
+    lv_obj_set_size(_filestable, WIDTH / 2, overlay_h);
+    lv_table_set_column_width(_filestable, 0, 42);
+    lv_table_set_column_width(_filestable, 1, 230);
+    lv_table_set_column_width(_filestable, 2, 130);
+    lv_table_set_column_count(_filestable, 3);
+    lv_obj_set_style_pad_left(_filestable, 3, LV_PART_ITEMS);
+    lv_obj_set_style_pad_right(_filestable, 8, LV_PART_ITEMS);
+    lv_obj_set_style_pad_top(_filestable, 4, LV_PART_ITEMS);
+    lv_obj_set_style_pad_bottom(_filestable, 0, LV_PART_ITEMS);
+    lv_obj_set_style_text_font(_filestable, _f28, LV_PART_ITEMS);
+    lv_obj_set_style_text_color(_filestable, _theme.fg, LV_PART_ITEMS);
+    lv_obj_set_style_bg_color(_filestable, _theme.bg, 0);
+    lv_table_set_cell_ctrl(_filestable, 0, 0, LV_TABLE_CELL_CTRL_MERGE_RIGHT);
+    lv_obj_add_event_cb(_filestable, &TabletGui::onFilesTableChanged, LV_EVENT_VALUE_CHANGED, this);
+    lv_table_set_cell_value(_filestable, 0, 0, ("Files in " + _dirName).c_str());
+
+    _gcode = lv_table_create(_files_overlay);
+    lv_obj_set_pos(_gcode, gcode_x, 0);
+    lv_obj_set_size(_gcode, gcode_w, overlay_h);
+    lv_table_set_column_count(_gcode, 2);
+    lv_table_set_column_width(_gcode, 0, 80);
+    lv_table_set_column_width(_gcode, 1, gcode_w - 80);
+    lv_obj_set_style_bg_color(_gcode, _theme.bg, 0);
+    lv_obj_set_style_bg_color(_gcode, _theme.bg, LV_PART_ITEMS);
+    lv_obj_set_style_pad_top(_gcode, 0, LV_PART_ITEMS);
+    lv_obj_set_style_pad_left(_gcode, 3, LV_PART_ITEMS);
+    lv_obj_set_style_pad_right(_gcode, 3, LV_PART_ITEMS);
+    lv_obj_set_style_pad_bottom(_gcode, 0, LV_PART_ITEMS);
+    lv_obj_set_style_text_font(_gcode, _f20, LV_PART_ITEMS);
+    lv_table_set_cell_value(_gcode, 0, 0, "GCode");
+    lv_table_set_cell_value(_gcode, 0, 1, "Preview");
+
+    // ---- Numpad ----
+    _numpad.build(*this, screen, _f28);
+
+    lv_obj_update_layout(screen);
+
+    // ---- Startup, matching gui.py's tail end ----
+    // request_status_report() is deliberately NOT called here (unlike the
+    // Python original's startup sequence): this runs during
+    // LCDChannel::init(), called from Console.init() well before
+    // config->load() -- see poll()'s comment for why sending a realtime
+    // char this early crashes. sendCommand()/requestFileList() are safe
+    // to call now since Channel::push() just queues non-realtime bytes;
+    // poll()'s _starting branch sends the first status report once
+    // `config` is actually ready.
+    sendCommand("");  // flush junk
+    requestFileList();
+    set_disconnected_state();
+
+    add_message("Welcome to FluidNC");
+}

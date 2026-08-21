@@ -1,10 +1,15 @@
-// Brings up the Waveshare 10.1" DSI touch panel and shows a
-// "Welcome to FluidNC" splash screen via LVGL, as the LCDChannel's init().
-// Adapted from waveshareteam/ESP32-P4-Platform's examples/arduino/examples/
-// LVGLV9_Arduino sketch, trimmed down from the full lv_demo_widgets()
-// showcase to a single splash label -- the display/touch/backlight
-// bring-up code (display/*.h, display/*.cpp) is copied close to verbatim
-// from that repo.
+// Brings up the Waveshare 10.1" DSI touch panel/touch/LVGL and hands off
+// to a TabletGui (tablet/TabletGui.h, the ported Tablet7 UI) to build the
+// actual screen, as the LCDChannel's init(). Panel/touch bring-up is
+// adapted from waveshareteam/ESP32-P4-Platform's examples/arduino/
+// examples/LVGLV9_Arduino sketch (display/*.h, display/*.cpp are copied
+// close to verbatim from that repo).
+//
+// The tablet UI is ported at its original 800x480 pixel coordinates
+// (a deliberate scope decision -- see the project discussion this
+// commit follows from), so on this board's 1280x800 logical screen it
+// occupies the top-left region, with blank space around/below/right;
+// rescaling for the full panel is later work.
 //
 // Compiles to nothing unless FLUIDNC_LCD_DISPLAY is defined (only eth_p4
 // does): this file matches common_esp32p4's generic
@@ -17,6 +22,8 @@
 
 #include <atomic>
 #include <cstring>
+#include <queue>
+#include <string>
 #include <Arduino.h>
 #include <esp_cache.h>
 #include <esp_heap_caps.h>
@@ -48,11 +55,11 @@ static uint16_t      touch_y[MAX_TOUCH_POINTS] = { 0 };
 static uint16_t      touch_strength[MAX_TOUCH_POINTS] = { 0 };
 static uint8_t       touch_cnt     = 0;
 
-// Set by my_touchpad_read(), which runs under lvgl_mutex on
-// lvglServiceTask; read by LCDChannel::read(), which runs on whatever
-// task polls this channel. Neither side takes lvgl_mutex for this flag
-// alone (that would serialize the poller against LVGL's own timer
-// handler for no reason), so it's atomic rather than a plain bool.
+// Set by my_touchpad_read(); read by LCDChannel::read(). Both now run on
+// the same task (see the comment on LCDChannel::read()), so this doesn't
+// strictly need to be atomic anymore, but there's no cost to leaving it
+// that way and it's one less thing to get wrong if that ever changes
+// again.
 static std::atomic<bool> touch_pressed { false };
 
 // Scratch buffer for rotating a chunk before it's copied into the panel
@@ -61,16 +68,17 @@ static std::atomic<bool> touch_pressed { false };
 // single flush chunk can exceed that.
 static uint16_t* rotate_scratch = nullptr;
 
-// The label currently used to show the most recently completed line
-// written to this channel (see LCDChannel::write() below). Same object
-// init() creates for the initial "Welcome to FluidNC" text.
-static lv_obj_t* status_label = nullptr;
-
-// LVGL's API isn't thread-safe: lv_timer_handler() (called from
-// lvglServiceTask) walks/redraws the widget tree, so any other task that
-// touches a widget -- like LCDChannel::write() updating status_label,
-// possibly from the logging output task -- has to serialize with it.
-static SemaphoreHandle_t lvgl_mutex = nullptr;
+// Lines written to this channel (LCDChannel::write(), called from
+// output_loop/outputTask) are handed off here rather than passed straight
+// to TabletGui, and picked up by LCDChannel::read() (called from
+// polling_loop, a different task) -- this is now the ONLY thing that
+// needs cross-task synchronization. Everything that actually touches
+// LVGL (TabletGui::handleLine(), lv_timer_handler(), TabletGui::poll())
+// runs exclusively from read(), on polling_loop, so there's no longer a
+// need for a mutex around LVGL itself the way there was when a separate
+// lvglServiceTask ran lv_timer_handler() concurrently with write().
+static SemaphoreHandle_t   pending_lines_mutex = nullptr;
+static std::queue<std::string> pending_lines;
 
 // Copies LVGL's small partial-render buffer into the panel's full-frame DMA
 // framebuffer and flushes the CPU cache over just that region, so the DPI
@@ -126,9 +134,10 @@ static void my_disp_flush(lv_display_t* disp, const lv_area_t* area, uint8_t* px
     lv_display_flush_ready(disp);
 }
 
-// TODO: this drives the LVGL indev, but nothing yet turns touch events
-// into FluidNC commands sent back through the channel (push()/read()) --
-// that's a later step, per the project's Channel-abstraction plan.
+// Drives the LVGL indev; TabletGui's own widgets/event callbacks (built
+// in LCDChannel::init()) handle touch through LVGL's normal event
+// dispatch from there, turning button presses into
+// Channel::push()-ed commands -- see TabletGui.cpp.
 static void my_touchpad_read(lv_indev_t* indev, lv_indev_data_t* data) {
     esp_lcd_touch_read_data(tp_handle);
     touch_pressed = esp_lcd_touch_get_coordinates(tp_handle, touch_x, touch_y, touch_strength, &touch_cnt, MAX_TOUCH_POINTS);
@@ -144,17 +153,6 @@ static void my_touchpad_read(lv_indev_t* indev, lv_indev_data_t* data) {
 
 static void lvglTick(void* param) {
     lv_tick_inc(LVGL_TICK_PERIOD);
-}
-
-// LVGL's timer_handler drives drawing, so it needs task context rather than
-// the esp_timer callback (ISR-ish) context used for lv_tick_inc above.
-static void lvglServiceTask(void* param) {
-    while (true) {
-        xSemaphoreTake(lvgl_mutex, portMAX_DELAY);
-        lv_timer_handler();
-        xSemaphoreGive(lvgl_mutex);
-        vTaskDelay(pdMS_TO_TICKS(10));
-    }
 }
 
 void LCDChannel::init() {
@@ -212,16 +210,9 @@ void LCDChannel::init() {
     lv_display_set_dpi(lv_display, 150);
     lv_obj_set_style_bg_color(lv_screen_active(), lv_color_black(), 0);
 
-    status_label = lv_label_create(lv_screen_active());
-    lv_obj_set_style_text_color(status_label, lv_color_white(), 0);
-    lv_obj_set_style_text_font(status_label, &lv_font_montserrat_48, 0);
-    lv_label_set_text(status_label, "Welcome to FluidNC");
-    lv_obj_set_style_text_align(status_label, LV_TEXT_ALIGN_CENTER, 0);
-    lv_obj_set_width(status_label, logical_width - 40);
-    lv_obj_align(status_label, LV_ALIGN_CENTER, 0, 0);
+    pending_lines_mutex = xSemaphoreCreateMutex();
 
-    lvgl_mutex = xSemaphoreCreateMutex();
-    xTaskCreate(lvglServiceTask, "lvglService", 8192, nullptr, 2, nullptr);
+    _gui.build(lv_screen_active());
 
     allChannels.registration(this);
 
@@ -233,25 +224,48 @@ size_t LCDChannel::write(uint8_t c) {
     // normally used on the *input* side to collect a line from a sender)
     // to collect a line of *output* here instead -- it already handles
     // CR, LF, and CR-LF as a single line ending, which is exactly what we
-    // need. TODO: this only ever shows the latest complete line, replacing
-    // whatever was there before; a real display update protocol (scrolling
-    // log, positioned text, etc.) is a later step.
+    // need. write() runs on output_loop/outputTask, a different task from
+    // the one that actually touches LVGL (see read()), so the completed
+    // line is just handed off through pending_lines rather than passed to
+    // TabletGui directly here.
     char line[maxLine];
-    if (lineComplete(line, char(c)) && status_label) {
-        xSemaphoreTake(lvgl_mutex, portMAX_DELAY);
-        lv_label_set_text(status_label, line);
-        xSemaphoreGive(lvgl_mutex);
+    if (lineComplete(line, char(c))) {
+        xSemaphoreTake(pending_lines_mutex, portMAX_DELAY);
+        pending_lines.push(line);
+        xSemaphoreGive(pending_lines_mutex);
     }
     return 1;
 }
 
 int LCDChannel::read() {
+    // read() is called by Channel::pollLine(), in turn called from
+    // polling_loop (Protocol.cpp) at roughly 1ms cadence for every
+    // registered channel -- an existing, already-running task, so this
+    // piggybacks LVGL's own periodic work on it instead of running a
+    // separate lvglServiceTask the way earlier versions of this file did.
+    // That also means everything that touches LVGL (TabletGui::
+    // handleLine(), lv_timer_handler(), TabletGui::poll()) now runs
+    // exclusively on polling_loop -- no other task ever touches LVGL
+    // directly (see write()), so no mutex is needed around LVGL itself,
+    // only around the small pending_lines handoff between the two tasks.
+    std::queue<std::string> lines;
+    xSemaphoreTake(pending_lines_mutex, portMAX_DELAY);
+    std::swap(lines, pending_lines);
+    xSemaphoreGive(pending_lines_mutex);
+    while (!lines.empty()) {
+        _gui.handleLine(lines.front());
+        lines.pop();
+    }
+
+    lv_timer_handler();
+    _gui.poll();
+
     // Edge-triggered on purpose, not "'?' for as long as the screen is
     // held down": Channel::pollLine() calls read() in a tight loop until
     // it gets -1 back, so a level-triggered version would busy-loop the
     // polling task for as long as a finger stayed on the glass. One '?'
     // per touch-down is enough to plumb the input direction for now --
-    // real gesture/command handling is a later step, per write()'s TODO.
+    // real gesture/command handling is a later step.
     static bool was_pressed = false;
     bool        now_pressed = touch_pressed.load();
     if (now_pressed && !was_pressed) {

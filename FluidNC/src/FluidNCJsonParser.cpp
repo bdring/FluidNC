@@ -1,0 +1,128 @@
+// Copyright (c) 2026 Mitch Bradley
+// Use of this source code is governed by a GPLv3 license that can be found in the LICENSE file.
+
+#include "FluidNCJsonParser.h"
+
+#include <algorithm>
+
+FluidNCJsonParser::FluidNCJsonParser(FluidNCJsonCallback& callback) : _callback(callback) {
+    toInitialListener();
+}
+
+void FluidNCJsonParser::parse_line(const std::string& json) {
+    _parser.reset();
+    toInitialListener();
+    for (char c : json) {
+        _parser.parse(c);
+    }
+}
+
+void FluidNCJsonParser::InitialListener::startDocument() {
+    _currentKey = "";
+    _cmd        = "";
+    _argument   = "";
+    _status     = "ok";
+}
+
+void FluidNCJsonParser::InitialListener::key(String key) {
+    std::string k(key.c_str());
+    if (k == "files") {
+        _owner._parser.setListener(&_owner._filesListListener);
+    } else if (k == "file_lines") {
+        _owner._parser.setListener(&_owner._fileLinesListener);
+    } else {
+        _currentKey = k;
+    }
+}
+
+void FluidNCJsonParser::InitialListener::value(String value) {
+    std::string v(value.c_str());
+    if (_currentKey == "cmd") {
+        _cmd = v;
+    } else if (_currentKey == "argument") {
+        _argument = v;
+    } else if (_currentKey == "status") {
+        _status = v;
+    }
+    // "error" is recognized (matching the Python original) but not
+    // dispatched anywhere yet: gui.py never wired up an error callback
+    // either (InitialListener.setCallback(onError) is commented out
+    // there too). Add an onError() to FluidNCJsonCallback when something
+    // actually needs it.
+    _currentKey = "";
+}
+
+void FluidNCJsonParser::FilesListListener::startArray() {
+    _fileVector.clear();
+    _haveNewFile = false;
+}
+
+void FluidNCJsonParser::FilesListListener::key(String key) {
+    _currentKey = std::string(key.c_str());
+    if (_currentKey == "name") {
+        _haveNewFile = true;
+    }
+}
+
+void FluidNCJsonParser::FilesListListener::value(String value) {
+    if (_currentKey == "name") {
+        _name = std::string(value.c_str());
+    } else if (_currentKey == "size") {
+        _size = value.toInt();
+    }
+}
+
+void FluidNCJsonParser::FilesListListener::endArray() {
+    // fileinfoSortKey() in the Python original prepends a DEL (0x7f)
+    // character to directory names so they collate after regular file
+    // names; sorting on (isDir, name) as a tuple is equivalent and
+    // avoids allocating a throwaway sort-key string per entry.
+    std::sort(_fileVector.begin(), _fileVector.end(), [](const FileInfo& a, const FileInfo& b) {
+        bool aDir = a.size == -1;
+        bool bDir = b.size == -1;
+        if (aDir != bDir) {
+            return !aDir;
+        }
+        return a.name < b.name;
+    });
+    _owner._callback.onFilesList(_fileVector);
+    _owner.toInitialListener();
+}
+
+void FluidNCJsonParser::FilesListListener::endObject() {
+    if (_haveNewFile) {
+        _fileVector.push_back({ _name, _size });
+        _haveNewFile = false;
+    }
+}
+
+void FluidNCJsonParser::FileLinesListener::startArray() {
+    _lines.clear();
+    _inArray = true;
+}
+
+void FluidNCJsonParser::FileLinesListener::endArray() {
+    _inArray = false;
+}
+
+void FluidNCJsonParser::FileLinesListener::key(String key) {
+    _key = std::string(key.c_str());
+}
+
+void FluidNCJsonParser::FileLinesListener::value(String value) {
+    std::string v(value.c_str());
+    if (_inArray) {
+        _lines.push_back(v);
+    }
+    if (_key == "firstline") {
+        _firstLine = value.toInt();
+    } else if (_key == "path") {
+        _path = v;
+    }
+    _key = "";
+}
+
+void FluidNCJsonParser::FileLinesListener::endObject() {
+    _owner.toInitialListener();
+    _owner._callback.onFileLines(_firstLine, _lines, _path);
+}

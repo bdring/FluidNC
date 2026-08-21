@@ -1,0 +1,289 @@
+#pragma once
+
+// Ported from Tablet7's gui.py (waveshareteam Tablet7 project: a MicroPython
+// LVGL tablet UI for a 7" 800x480 panel that talks to FluidNC over UART).
+// Deliberately ported at the ORIGINAL 800x480 pixel coordinates, not
+// rescaled for our 1280x800 panel -- a scaling pass is later work. Also
+// deliberately a single class mirroring gui.py's single-file, flat
+// module-level-globals structure (DRO/Numpad as nested classes here, same
+// as gui.py's DRO class and its `from numpad import Numpad`).
+//
+// Command output (sendCommand()/sendRealtimeChar() in the Python) is
+// wired to whatever LCDChannel it's attached to via that channel's
+// push(), so typed/pressed commands flow back through FluidNC's normal
+// input pipeline exactly as if a real external channel had sent them.
+// Status/message input comes from GrblParser/FluidNCJsonParser, fed lines
+// by LCDChannel::write().
+//
+// NOT ported (see FluidNCJsonParser.h for why): loading macro buttons
+// from an external macrocfg.json/preferences.json. Also not ported: the
+// custom cell-draw callbacks that zebra-stripe the file/gcode tables and
+// right-align their size column -- cosmetic only, and would need LVGL's
+// private lv_draw_task_t internals; deferred.
+#include "GrblParser.h"
+#include "FluidNCJsonParser.h"
+
+#include <lvgl.h>
+
+#include <array>
+#include <deque>
+#include <string>
+#include <vector>
+
+class LCDChannel;
+
+class TabletGui : public GrblParserCallback, public FluidNCJsonCallback {
+public:
+    explicit TabletGui(LCDChannel& channel) : _channel(channel) {}
+
+    // Builds all the widgets on `parent` (normally lv_screen_active()).
+    // Call once, after LVGL itself is initialized.
+    void build(lv_obj_t* parent);
+
+    // Feeds one line of FluidNC output (no trailing newline) to the
+    // parser. Returns true if it was recognized (matching
+    // GrblParser::handle_message()'s contract) -- if false, the caller
+    // should show it as a plain log line (this class does that itself
+    // via add_message() for lines fed through handleLine()).
+    bool handleLine(const std::string& line);
+
+    // Periodic housekeeping: connection watchdog (ping/status-request
+    // timing) and the elapsed-run-time display. Call regularly (e.g. from
+    // the LVGL service task) -- ported from gui.py's main loop body
+    // (fnc_is_connected()/set_disconnected_state()) and
+    // GrblCallback.update_state()'s "Run" runtime-clock bookkeeping.
+    void poll();
+
+private:
+    LCDChannel& _channel;
+
+    GrblParser         _grbl { *this };
+    FluidNCJsonParser   _json { *this };
+
+    // ---- GrblParserCallback ----
+    void update_state(const GrblState& state) override;
+    void update_modal(const GrblModal& modal) override;
+    void refresh_files() override;
+    void handle_soft_reset() override;
+    void handle_hard_reset() override;
+    void handle_error(const std::string& msg) override;
+    void handle_ok() override {}
+    void probe_failed(const std::string& msg) override;
+    void handle_json(const std::string& msg) override;
+
+    // ---- FluidNCJsonCallback ----
+    void onFilesList(const std::vector<FileInfo>& files) override;
+    void onFileLines(int firstLine, const std::vector<std::string>& lines, const std::string& path) override;
+
+    // ---- Output (Python's sendCommand()/sendRealtimeChar()) ----
+    void sendCommand(const std::string& msg);
+    void sendRealtimeChar(char c);
+
+    // ---- DRO (ported from gui.py's DRO class) ----
+    class DRO {
+    public:
+        DRO(TabletGui& owner, lv_obj_t* parent, char axis, int x, int y, int w, int h);
+
+        void set(const std::string& value);
+        std::string get() const;
+        void home();
+        void goto_(const std::string& value);
+        void set_wco(const std::string& value);
+        void highlight();
+        void lowlight();
+        void arm(bool armed);
+
+        char axis() const { return _axis; }
+
+    private:
+        TabletGui& _owner;
+        char        _axis;
+        lv_obj_t*   _button = nullptr;
+        lv_obj_t*   _label  = nullptr;
+        lv_color_t  _bg_color {};
+
+        static void onClick(lv_event_t* e);
+    };
+
+    // ---- Numpad (ported from numpad.py) ----
+    class Numpad {
+    public:
+        void build(TabletGui& owner, lv_obj_t* container, const lv_font_t* font);
+        void attach(DRO& dro, int max_digits = 255);
+        void detach();
+
+    private:
+        TabletGui*  _owner = nullptr;
+        lv_obj_t*   _overlay    = nullptr;
+        lv_obj_t*   _background = nullptr;
+        lv_obj_t*   _display    = nullptr;
+        DRO*        _dro        = nullptr;
+        const lv_font_t* _font  = nullptr;
+        int         _max_digits = 9;
+
+        lv_obj_t* makeBasicButton(const char* text, int col, int row, lv_color_t color, bool clickable);
+        void      makeButtons();
+        void      show();
+        void      hide();
+
+        static void onButton(lv_event_t* e);
+        void        handleButton(lv_obj_t* btn);
+    };
+
+    // ---- Theme (dark_theme.py -- the only theme this port implements;
+    // gui.py's own fallback chain (theme.py -> dark_theme.py ->
+    // light_theme.py) ends up at dark_theme.py in this checkout anyway,
+    // since theme.py just re-exports it) ----
+    struct Theme {
+        lv_color_t bg, fg, border_color, stripe_color;
+        lv_color_t jog_bg, messages_bg, zeroing_bg, files_bg, dro_bg;
+        lv_color_t scrollbar_bg, checked_bg, run_bg, disabled_bg, run_disabled_bg;
+        lv_color_t numpad_bg, highlight_bg, placeholder_fg;
+        lv_color_t red, green, yellow, gray;
+        int        border_width = 1;
+        int        radius       = 8;
+    };
+    Theme _theme;
+    static Theme makeDarkTheme();
+
+    // ---- Fonts (montserrat sizes gui.py loads) ----
+    const lv_font_t* _f18 = &lv_font_montserrat_18;
+    const lv_font_t* _f20 = &lv_font_montserrat_20;
+    const lv_font_t* _f24 = &lv_font_montserrat_24;
+    const lv_font_t* _f28 = &lv_font_montserrat_28;
+
+    static constexpr int WIDTH  = 800;
+    static constexpr int HEIGHT = 480;
+
+    // ---- Widget-building helpers (gui.py's make_area/basic_button/etc.) ----
+    lv_obj_t* make_area(lv_obj_t* parent, int x, int y, int w, int h, lv_color_t color);
+    void      basic_style(lv_obj_t* obj, int x, int y, int w, int h, const lv_font_t* font);
+    lv_obj_t* basic_button(lv_obj_t* parent, int x, int y, int w, int h, const lv_font_t* font);
+    lv_obj_t* interior_text(lv_obj_t* parent, const std::string& text);
+    // Returns the inner label, matching gui.py's make_button(); the click
+    // handler (if any) is attached to the containing button.
+    lv_obj_t* make_button(const std::string& text, lv_obj_t* parent, int x, int y, int w, int h, const lv_font_t* font,
+                           lv_event_cb_t cb = nullptr);
+    lv_obj_t* make_label(lv_obj_t* parent, int x, int y, int w, int h, const std::string& text, const lv_font_t* font);
+    lv_obj_t* make_dropdown(lv_obj_t* parent, int x, int y, int w, int h, const char* items, const lv_font_t* font, bool arrow);
+    lv_obj_t* make_grid_button(const char* text, lv_obj_t* container, int col, int row, lv_event_cb_t cb = nullptr);
+    lv_obj_t* make_message_box(lv_obj_t* parent, const std::string& placeholder, int x, int y, int w, int h,
+                                const lv_font_t* font);
+    static void set_flag(lv_obj_t* obj, lv_obj_flag_t flag, bool on);
+    static std::string get_selected_str(lv_obj_t* dropdown);
+    void select_menu_option(lv_obj_t* dropdown, const std::string& text);
+
+    void add_message(const std::string& line);
+    void show_overlay(const std::string& name);
+
+    // ---- Run/Stop buttons (gui.py's make_run_button/set_left_button/etc.) ----
+    lv_obj_t* _btnStart = nullptr;
+    lv_obj_t* _btnStop  = nullptr;
+    // gui.py's go_cb/stop_cb are set to different bound Python closures;
+    // here they're just "which realtime/command action to run", since
+    // every actual left/right-button action is one of a small fixed set.
+    enum class RunAction { None, Unlock, StopAndRecover, Resume, Pause };
+    RunAction _leftAction  = RunAction::None;
+    RunAction _rightAction = RunAction::None;
+    void      set_run_button(lv_obj_t* btn, const lv_color_t* color, const std::string& text);
+    void      set_left_button(const lv_color_t* color, const std::string& text, RunAction action);
+    void      set_right_button(const lv_color_t* color, const std::string& text, RunAction action);
+    void      runAction(RunAction action);
+    static void onGoClick(lv_event_t* e);
+    static void onStopClick(lv_event_t* e);
+
+    // ---- Top bar ----
+    lv_obj_t* _run_area  = nullptr;
+    lv_obj_t* _state_name = nullptr;
+    lv_obj_t* _runtime    = nullptr;
+    lv_obj_t* _ddmenu     = nullptr;
+    static void onMenuChanged(lv_event_t* e);
+
+    // ---- DRO row ----
+    lv_obj_t*             _dro_area = nullptr;
+    lv_obj_t*             _units    = nullptr;
+    std::vector<DRO*>     _dros;
+    static void onToggleUnits(lv_event_t* e);
+
+    // ---- Overlays ----
+    struct Overlay {
+        std::string name;
+        lv_obj_t*   area;
+    };
+    std::vector<Overlay> _overlays;
+    lv_obj_t*             _jog_overlay   = nullptr;
+    lv_obj_t*             _files_overlay = nullptr;
+
+    // ---- Zeroing row ----
+    static void onZeroButton(lv_event_t* e);
+
+    // ---- Jog grid ----
+    lv_obj_t* _jog_grid     = nullptr;
+    lv_obj_t* _distance_mode = nullptr;
+    lv_obj_t* _wcs           = nullptr;
+    lv_obj_t* _jog_distance  = nullptr;
+    // 3 rows x 4 cols of increment buttons, same shape as gui.py's
+    // jog_buttons/jog_increments tables.
+    static constexpr const char* jog_increments[3][5] = {
+        { ".001", ".01", ".1", "1", "10" },
+        { ".003", ".03", ".3", "3", "30" },
+        { ".005", ".05", ".5", "5", "50" },
+    };
+    std::array<std::array<lv_obj_t*, 4>, 3> _jog_buttons {};
+    void set_inc_buttons(const std::string& gmode);
+    static void onJogButton(lv_event_t* e);
+    static void onIncButton(lv_event_t* e);
+    static void onWcsChanged(lv_event_t* e);
+    static void onHomeAll(lv_event_t* e);
+
+    // ---- Messages / files / gcode preview ----
+    lv_obj_t*                _messages = nullptr;
+    // Bounded rolling window backing _messages -- see add_message()'s
+    // comment for why this replaces the whole textarea text on each
+    // call instead of appending to it.
+    std::deque<std::string> _messageLines;
+    lv_obj_t* _filestable = nullptr;
+    lv_obj_t* _gcode      = nullptr;
+
+    std::string _dirName  = "/sd";
+    int          _dirLevel = 0;
+    std::string  _loadedFile;
+
+    void requestFileList();
+    void dirDown(const std::string& name);
+    void dirUp();
+    void requestFilePreview(const std::string& name, int firstline);
+    void loadFile(const std::string& name);
+    void setRunControls();
+    static void onFilesTableChanged(lv_event_t* e);
+
+    Numpad _numpad;
+
+    // ---- DRO formatting / units (gui.py's in_inches()/format_dro()/etc.) ----
+    bool        in_inches() const;
+    static bool is_rotary(char axis);
+    std::vector<float> linear_dro_values() const;
+    std::string format_dro(char axis, float value) const;
+    void        reformat_dros(const std::vector<float>& values);
+    void        set_units(const std::string& gmode);
+    void        set_axis_wco(char axis, const std::string& coord);
+    void        goto_axis_pos(char axis, const std::string& coord);
+    void        set_wcs(const std::string& new_wcs);
+
+    // ---- Connection watchdog (gui.py's fnc_is_connected()/friends) ----
+    bool     _starting          = true;
+    uint32_t _disconnect_ms     = 0;
+    uint32_t _next_ping_ms      = 0;
+    static constexpr uint32_t ping_interval_ms       = 4000;
+    static constexpr uint32_t disconnect_interval_ms = 6000;
+    void     request_status_report();
+    void     set_disconnected_state();
+    bool     fnc_is_connected();
+    void     update_rx_time();
+    void     stopAndRecover();
+    static uint32_t milliseconds();
+
+    std::string _previous_state;
+    uint32_t     _startTime = 0;
+    bool         _connected = false;
+};

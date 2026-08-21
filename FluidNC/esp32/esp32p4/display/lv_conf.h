@@ -40,7 +40,18 @@
  * - LV_STDLIB_RTTHREAD:    RT-Thread implementation
  * - LV_STDLIB_CUSTOM:      Implement the functions externally
  */
-#define LV_USE_STDLIB_MALLOC    LV_STDLIB_BUILTIN
+// LV_STDLIB_BUILTIN's fixed-size pool (LV_MEM_SIZE below) was the actual
+// cause of a real crash: with this UI's widget count (run/DRO/jog-grid/
+// numpad/tables/dropdowns, plus a messages textarea whose text buffer
+// grows as lines accumulate), 64KB got exhausted/fragmented right around
+// ~950 characters of message-log text, and the resulting bad allocation
+// manifested as a deeply-nested LVGL text-layout crash (in
+// lv_text_get_next_word/lv_font_get_glyph_dsc, reached via
+// lv_textarea_add_text) that looked at first like a stack overflow but
+// wasn't -- tripling the calling task's stack size didn't move the crash
+// at all. Using the system allocator instead removes the fixed ceiling
+// entirely; P4 has RAM to spare for it.
+#define LV_USE_STDLIB_MALLOC    LV_STDLIB_CLIB
 
 /** Possible values
  * - LV_STDLIB_BUILTIN:     LVGL's built in implementation
