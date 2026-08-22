@@ -22,6 +22,7 @@
 // private lv_draw_task_t internals; deferred.
 #include "GrblParser.h"
 #include "FluidNCJsonParser.h"
+#include "ToolpathDisplayer.h"
 
 #include <lvgl.h>
 
@@ -59,6 +60,22 @@ private:
 
     GrblParser         _grbl { *this };
     FluidNCJsonParser   _json { *this };
+    ToolpathDisplayer   _toolpathDisplayer;
+
+    // Set right before sending the whole-file $File/ShowSome= request
+    // that feeds the toolpath visualizer, and cleared when that
+    // response's onFileLines() call arrives -- distinguishes it from the
+    // small (~10-line) preview-table fetch that also goes through
+    // onFileLines(). Only safe because requestToolpathVisualization() is
+    // chained from onFileLines() (see loadFile()) rather than fired
+    // alongside requestFilePreview() up front: both sendCommand() calls
+    // return immediately (queued locally), well before either's response
+    // actually comes back over the wire, so setting this flag right after
+    // sending would make it true by the time *either* response arrived --
+    // sending the second request only once the first's response is in
+    // hand guarantees at most one $File/ShowSome is ever outstanding.
+    bool _fetchingWholeFileForVisualizer = false;
+    void requestToolpathVisualization(const std::string& path);
 
     // ---- GrblParserCallback ----
     void update_state(const GrblState& state) override;
@@ -206,13 +223,14 @@ private:
     static void onToggleUnits(lv_event_t* e);
 
     // ---- Overlays ----
-    struct Overlay {
-        std::string name;
-        lv_obj_t*   area;
-    };
-    std::vector<Overlay> _overlays;
-    lv_obj_t*             _jog_overlay   = nullptr;
-    lv_obj_t*             _files_overlay = nullptr;
+    // _jog_overlay (the jog grid, DRO row, messages pane, and toolpath
+    // visualizer) is always visible now -- only _files_overlay toggles,
+    // and it covers just the messages pane's rectangle (see build()),
+    // leaving the jog controls above and the visualizer below in view
+    // while browsing files. show_overlay() just swaps _files_overlay
+    // for _messages within that one rectangle.
+    lv_obj_t* _jog_overlay   = nullptr;
+    lv_obj_t* _files_overlay = nullptr;
 
     // ---- Zeroing row ----
     static void onZeroButton(lv_event_t* e);

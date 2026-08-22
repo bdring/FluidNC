@@ -260,9 +260,12 @@ void TabletGui::add_message(const std::string& line) {
 }
 
 void TabletGui::show_overlay(const std::string& name) {
-    for (auto& o : _overlays) {
-        set_flag(o.area, LV_OBJ_FLAG_HIDDEN, o.name != name);
-    }
+    // _jog_overlay itself is always visible (see the comment on
+    // _files_overlay in TabletGui.h) -- this just swaps _files_overlay
+    // for _messages within the messages pane's rectangle.
+    bool showFiles = (name == "files");
+    set_flag(_files_overlay, LV_OBJ_FLAG_HIDDEN, !showFiles);
+    set_flag(_messages, LV_OBJ_FLAG_HIDDEN, showFiles);
 }
 
 // ============================================================================
@@ -815,8 +818,18 @@ void TabletGui::requestFilePreview(const std::string& name, int firstline) {
 
 void TabletGui::loadFile(const std::string& name) {
     _loadedFile = joinPath(_dirName, name);
+    // Fetches the small (~10 line) preview first; requestToolpathVisualization()
+    // is chained from onFileLines() once that response comes back -- see its
+    // comment for why these can't both be in flight at once.
     requestFilePreview(_loadedFile, 0);
     setRunControls();
+}
+
+void TabletGui::requestToolpathVisualization(const std::string& path) {
+    _fetchingWholeFileForVisualizer = true;
+    // "Lots" rather than a real upper bound on line count -- fileShowSome()
+    // (FileCommands.cpp) stops at EOF regardless of the requested lastline.
+    sendCommand("$File/ShowSome=0:1000000," + path);
 }
 
 void TabletGui::setRunControls() {
@@ -872,11 +885,24 @@ void TabletGui::onFilesList(const std::vector<FileInfo>& files) {
 }
 
 void TabletGui::onFileLines(int firstLine, const std::vector<std::string>& lines, const std::string& path) {
+    if (_fetchingWholeFileForVisualizer) {
+        _fetchingWholeFileForVisualizer = false;
+        _toolpathDisplayer.showToolpath(lines);
+        return;
+    }
     lv_table_set_cell_value(_gcode, 0, 0, "GCode");
     lv_table_set_cell_value(_gcode, 0, 1, path.empty() ? "Preview" : ("from " + path).c_str());
     for (size_t i = 0; i < lines.size(); i++) {
         lv_table_set_cell_value(_gcode, i + 1, 0, std::to_string(i + firstLine).c_str());
         lv_table_set_cell_value(_gcode, i + 1, 1, lines[i].c_str());
+    }
+    // Now that the small preview's response is in hand -- guaranteeing no
+    // other $File/ShowSome request is still outstanding -- fetch the
+    // whole file for the toolpath visualizer. See requestToolpathVisualization()'s
+    // and _fetchingWholeFileForVisualizer's comments for why these can't
+    // both be in flight at once.
+    if (!path.empty()) {
+        requestToolpathVisualization(path);
     }
 }
 
@@ -1123,20 +1149,17 @@ void TabletGui::build(lv_obj_t* screen) {
 
     // ---- Overlays ----
     static constexpr int overlay_y = 135;
-    static constexpr int overlay_h = HEIGHT - overlay_y;
     // jog_overlay_h reaches all the way to the bottom of the physical
-    // screen instead of stopping at overlay_h (the original 800x480
-    // pixel-exact port's bottom edge), so the messages box below the jog
-    // grid can grow into what would otherwise be blank space now that
-    // the panel isn't rotated to landscape -- see the messages box below.
-    // files_overlay keeps the original overlay_h; nothing in it needs
-    // the extra room.
+    // screen instead of stopping at the original 800x480 pixel-exact
+    // port's bottom edge, so the messages box below the jog grid (and the
+    // toolpath visualizer below that) can grow into what would otherwise
+    // be blank space now that the panel isn't rotated to landscape.
+    // _files_overlay is created further down, once the messages pane's
+    // rectangle is known -- it's a child of _jog_overlay sized to just
+    // that rectangle, not a full-screen sibling, so the jog controls and
+    // visualizer stay visible while browsing files (see show_overlay()).
     int jog_overlay_h = lv_obj_get_height(screen) - overlay_y;
     _jog_overlay       = make_area(screen, 0, overlay_y, WIDTH, jog_overlay_h, _theme.jog_bg);
-    _overlays.push_back({ "jog", _jog_overlay });
-    _files_overlay = make_area(screen, 0, overlay_y, WIDTH, overlay_h, _theme.files_bg);
-    _overlays.push_back({ "files", _files_overlay });
-    show_overlay("jog");
 
     _units = make_button("mm", _dro_area, 7, 7, 71, 50, _f28, &TabletGui::onToggleUnits);
 
@@ -1207,17 +1230,28 @@ void TabletGui::build(lv_obj_t* screen) {
     lv_dropdown_set_dir(_jog_distance, LV_DIR_RIGHT);
     lv_obj_set_grid_cell(_jog_distance, LV_GRID_ALIGN_STRETCH, 3, 1, LV_GRID_ALIGN_STRETCH, 1, 1);
 
-    // ---- Messages ----
-    static constexpr int message_y = jog_grid_y + jog_grid_h;
-    int                  message_h = jog_overlay_h - message_y;
+    // ---- Messages / toolpath visualizer (the space below the jog grid,
+    // split in half vertically: messages on top, the loaded file's
+    // toolpath preview below) ----
+    static constexpr int message_y   = jog_grid_y + jog_grid_h;
+    int                  remaining_h = jog_overlay_h - message_y;
+    int                  message_h   = remaining_h / 2;
+    int                  toolpath_y  = message_y + message_h;
+    int                  toolpath_h  = remaining_h - message_h;
     _messages = make_message_box(_jog_overlay, "Messages", 0, message_y, WIDTH, message_h, _f18);
+    _toolpathDisplayer.build(_jog_overlay, 0, toolpath_y, WIDTH, toolpath_h);
 
     // ---- Files / GCode preview (files_overlay) ----
+    // A child of _jog_overlay, sized to exactly the messages pane's
+    // rectangle (same position/size as _messages, just above) -- see the
+    // comment on _files_overlay in TabletGui.h.
+    _files_overlay = make_area(_jog_overlay, 0, message_y, WIDTH, message_h, _theme.files_bg);
+
     static constexpr int gcode_x = WIDTH / 2;
     static constexpr int gcode_w = WIDTH - gcode_x;
 
     _filestable = lv_table_create(_files_overlay);
-    lv_obj_set_size(_filestable, WIDTH / 2, overlay_h);
+    lv_obj_set_size(_filestable, WIDTH / 2, message_h);
     lv_table_set_column_width(_filestable, 0, 42);
     lv_table_set_column_width(_filestable, 1, 230);
     lv_table_set_column_width(_filestable, 2, 130);
@@ -1236,7 +1270,7 @@ void TabletGui::build(lv_obj_t* screen) {
 
     _gcode = lv_table_create(_files_overlay);
     lv_obj_set_pos(_gcode, gcode_x, 0);
-    lv_obj_set_size(_gcode, gcode_w, overlay_h);
+    lv_obj_set_size(_gcode, gcode_w, message_h);
     lv_table_set_column_count(_gcode, 2);
     lv_table_set_column_width(_gcode, 0, 80);
     lv_table_set_column_width(_gcode, 1, gcode_w - 80);
@@ -1250,6 +1284,8 @@ void TabletGui::build(lv_obj_t* screen) {
     lv_obj_set_style_text_color(_gcode, _theme.fg, LV_PART_ITEMS);
     lv_table_set_cell_value(_gcode, 0, 0, "GCode");
     lv_table_set_cell_value(_gcode, 0, 1, "Preview");
+
+    show_overlay("jog");
 
     // ---- Numpad ----
     _numpad.build(*this, screen, _f28);

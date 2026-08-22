@@ -1,0 +1,83 @@
+#pragma once
+
+// Renders a 2D projection of a G-code toolpath onto an LVGL canvas.
+// Ported from ESP3D-WEBUI's tablet/src/tablet/displayer.js -- the
+// projection math (oblique/top-down view), auto-fit scaling, and
+// rapid/cut/first-move coloring are a direct transliteration. Two
+// deliberate departures from the JS original:
+//
+// - displayer.js runs the G-code through its Toolpath interpreter TWICE
+//   (once with a bbox-only callback to size the canvas, once with a
+//   draw callback), and for arcs it computes the bounding box
+//   analytically via a quadrant-crossing decision tree. Here, Toolpath
+//   runs once; arcs are tessellated into line segments immediately
+//   (addArcCurve() below), and the bounding box is just the min/max over
+//   every tessellated point -- simpler, and just as correct, at the cost
+//   of holding the whole segment list in memory between the fetch and
+//   the draw (fine on this board's PSRAM).
+// - No machine-bounds overlay (displayer.js's drawMachineBounds(), tied
+//   to $Axis/MaxTravel and homing direction settings this port doesn't
+//   have plumbed to the LCD yet). View cycling is just oblique <-> top,
+//   not the JS original's 4-state (with/without bounds) cycle.
+//
+// Flow control (O-words), #<param> expressions, and $sd/run= sub-file
+// inclusion aren't understood by Toolpath (see Toolpath.h) -- a file
+// using those features previews with those lines' motion simply omitted.
+
+#include "Toolpath.h"
+
+#include <lvgl.h>
+
+#include <string>
+#include <vector>
+
+class ToolpathDisplayer : public ToolpathCallback {
+public:
+    // Creates the canvas as a child of `parent`, at the given position
+    // and size. Safe to call once; the canvas persists for the object's
+    // lifetime (only its content changes on later showToolpath() calls).
+    void build(lv_obj_t* parent, int x, int y, int w, int h);
+
+    // Parses `gcodeLines` (as returned by e.g. $File/ShowSome=0:<lots>,path)
+    // and redraws the canvas with its toolpath.
+    void showToolpath(const std::vector<std::string>& gcodeLines);
+
+    // Blanks the canvas (e.g. when no file is loaded).
+    void clear();
+
+private:
+    lv_obj_t*   _canvas    = nullptr;
+    lv_color_t* _canvasBuf = nullptr;
+    int32_t     _canvasW   = 0;
+    int32_t     _canvasH   = 0;
+
+    // Tessellated draw list -- see the file header comment for why arcs
+    // are flattened into line segments up front instead of redrawn from
+    // Toolpath output on a second interpreter pass.
+    struct DrawSegment {
+        ToolpathPoint a, b;
+        bool          rapid;       // true for G0, false for G1/G2/G3
+        bool          firstMove;   // still-positioning-before-any-cut hint (see displayer.js's initialMoves)
+    };
+    std::vector<DrawSegment> _segments;
+    bool                     _sawCut = false;  // becomes true once a non-rapid move with real XY motion happens
+
+    // ---- View state ----
+    // 0 = oblique (matches displayer.js's obliqueView()), 1 = top-down.
+    int _viewMode = 0;
+
+    struct Projection {
+        double xx, xy, yx, yy;
+    };
+    Projection    currentProjection() const;
+    ToolpathPoint project(const ToolpathPoint& p) const;
+
+    // ---- ToolpathCallback (called once per showToolpath(), building _segments) ----
+    void addLine(const ToolpathModal& modal, const ToolpathPoint& start, const ToolpathPoint& end) override;
+    void addArcCurve(const ToolpathModal& modal, const ToolpathPoint& start, const ToolpathPoint& end,
+                      const ToolpathPoint& center, int rotations) override;
+
+    void render();  // compute bbox over _segments (projected), scale, redraw the canvas
+
+    static void onClick(lv_event_t* e);
+};
