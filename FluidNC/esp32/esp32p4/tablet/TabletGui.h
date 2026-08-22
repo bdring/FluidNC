@@ -213,7 +213,7 @@ private:
     // gui.py's go_cb/stop_cb are set to different bound Python closures;
     // here they're just "which realtime/command action to run", since
     // every actual left/right-button action is one of a small fixed set.
-    enum class RunAction { None, Unlock, StopAndRecover, Resume, Pause };
+    enum class RunAction { None, Unlock, StopAndRecover, Resume, Pause, RunFile };
     RunAction _leftAction  = RunAction::None;
     RunAction _rightAction = RunAction::None;
     void      set_run_button(lv_obj_t* btn, const lv_color_t* color, const std::string& text);
@@ -277,7 +277,7 @@ private:
     lv_obj_t* _filestable = nullptr;
     lv_obj_t* _gcode      = nullptr;
 
-    std::string _dirName  = "/";
+    std::string  _dirName  = "/sd";
     int          _dirLevel = 0;
     std::string  _loadedFile;
 

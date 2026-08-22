@@ -580,6 +580,11 @@ void TabletGui::runAction(RunAction action) {
         case RunAction::Pause:
             sendRealtimeChar('!');
             break;
+        case RunAction::RunFile:
+            if (!_loadedFile.empty()) {
+                sendCommand("$SD/Run=" + _loadedFile);
+            }
+            break;
         case RunAction::None:
         default:
             break;
@@ -798,8 +803,7 @@ void TabletGui::dirUp() {
         }
     } else {
         _dirLevel = 0;
-        //        _dirName  = "/sd";
-        _dirName = "/";
+        _dirName  = "/sd";
     }
     requestFileList();
 }
@@ -883,7 +887,7 @@ void TabletGui::setRunControls() {
     // handling and loadFile(); with a file loaded and the machine Idle,
     // the left ("go") button runs it.
     if (!_loadedFile.empty()) {
-        set_left_button(&_theme.green, LV_SYMBOL_PLAY, RunAction::None);
+        set_left_button(&_theme.green, LV_SYMBOL_PLAY, RunAction::RunFile);
     }
 }
 
