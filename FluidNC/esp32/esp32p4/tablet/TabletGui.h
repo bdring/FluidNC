@@ -316,6 +316,9 @@ private:
         { ".003", ".03", ".3", "3", "30" },
         { ".005", ".05", ".5", "5", "50" },
     };
+    static constexpr const char* mm_options   = ".001\n.003\n.005\n.01\n.03\n.05\n.1\n.3\n.5\n1\n3\n5\n10\n30\n50\n100\n300\n500\n1000";
+    static constexpr const char* inch_options = ".0001\n.0003\n.0005\n.001\n.003\n.005\n.01\n.03\n.05\n.1\n.3\n.5\n1\n3\n5\n10\n30";
+
     std::array<std::array<lv_obj_t*, 4>, 3> _jog_buttons {};
     void set_inc_buttons(const std::string& gmode);
     static void onJogButton(lv_event_t* e);

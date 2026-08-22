@@ -105,8 +105,7 @@ lv_obj_t* TabletGui::make_label(lv_obj_t* parent, int x, int y, int w, int h, co
     return interior_text(field, text);
 }
 
-lv_obj_t* TabletGui::make_dropdown(lv_obj_t* parent, int x, int y, int w, int h, const char* items, const lv_font_t* font,
-                                    bool arrow) {
+lv_obj_t* TabletGui::make_dropdown(lv_obj_t* parent, int x, int y, int w, int h, const char* items, const lv_font_t* font, bool arrow) {
     lv_obj_t* obj = lv_dropdown_create(parent);
     lv_dropdown_set_options(obj, items);
     if (!arrow) {
@@ -738,13 +737,15 @@ void TabletGui::onZeroButton(lv_event_t* e) {
 // ============================================================================
 
 void TabletGui::set_inc_buttons(const std::string& gmode) {
-    int offset = (gmode == "G20") ? 0 : 1;
+    bool inches = gmode == "G20";
+    int  offset = inches ? 0 : 1;
     for (int i = 0; i < 3; i++) {
         for (int j = 0; j < 4; j++) {
             lv_obj_t* label = lv_obj_get_child(_jog_buttons[i][j], 0);
             lv_label_set_text(label, jog_increments[i][j + offset]);
         }
     }
+    lv_dropdown_set_options(_jog_distance, inches ? inch_options : mm_options);
 }
 
 void TabletGui::onJogButton(lv_event_t* e) {
@@ -950,7 +951,13 @@ void TabletGui::scanForSubFileRefs(const std::string& parentPath, const std::vec
 void TabletGui::setRunControls() {
     // gui.py's setRunControls() is only ever called from Idle-state
     // handling and loadFile(); with a file loaded and the machine Idle,
-    // the left ("go") button runs it.
+    // the left ("go") button runs it. Idle has nothing to stop/pause and
+    // (absent a loaded file) nothing to run, so reset both buttons to
+    // that neutral baseline first -- the same one used at boot/disconnect
+    // (see set_disconnected_state()) -- rather than leaving whatever the
+    // last non-Idle state (Run/Jog/Hold/etc.) left them showing.
+    set_left_button(nullptr, LV_SYMBOL_PLAY, RunAction::None);
+    set_right_button(nullptr, LV_SYMBOL_STOP, RunAction::None);
     if (!_loadedFile.empty()) {
         set_left_button(&_theme.green, LV_SYMBOL_PLAY, RunAction::RunFile);
     }
@@ -1354,6 +1361,7 @@ void TabletGui::buildJogOverlay(lv_obj_t* screen, int overlay_y) {
     _jog_overlay      = make_area(screen, 0, overlay_y, WIDTH, jog_overlay_h, _theme.jog_bg);
     _jogOverlayH      = jog_overlay_h;
 
+#if 0
     // ---- Zeroing row (zeroing_h is 0 in the Python original -- kept for
     // fidelity, it's an invisible/collapsed row) ----
     static constexpr int zeroing_y     = 0;
@@ -1376,14 +1384,19 @@ void TabletGui::buildJogOverlay(lv_obj_t* screen, int overlay_y) {
     // not ported (see the file header comment). homing_h is 0.
     static constexpr int homing_y = zeroing_y + zeroing_h;
     static constexpr int homing_h = 0;
-
+#endif
     // ---- Jog grid ----
-    static constexpr int jog_grid_y = homing_y + homing_h;
+    static constexpr int jog_grid_y = 0;
     static constexpr int jog_grid_h = 172;
     _jog_grid                       = make_area(_jog_overlay, 0, jog_grid_y, WIDTH, jog_grid_h, _theme.jog_bg);
     _belowJogGridY                  = jog_grid_y + jog_grid_h;
-    static const int32_t jogCols[]  = { 118, 118, 118, 118, 60, 60, 60, 60, LV_GRID_TEMPLATE_LAST };
-    static const int32_t jogRows[]  = { 53, 53, 53, LV_GRID_TEMPLATE_LAST };
+    static const int32_t jog_w      = 88;  // was 118
+    static const int32_t selector_w = 110;
+    static const int32_t distance_w = 60;
+    static const int32_t jogCols[]  = { jog_w,      jog_w,      jog_w,      jog_w,      selector_w,
+                                        distance_w, distance_w, distance_w, distance_w, LV_GRID_TEMPLATE_LAST };
+    static const int32_t jog_h      = 53;
+    static const int32_t jogRows[]  = { jog_h, jog_h, jog_h, LV_GRID_TEMPLATE_LAST };
     lv_obj_set_grid_dsc_array(_jog_grid, jogCols, jogRows);
     lv_obj_set_style_pad_all(_jog_grid, 3, 0);
     lv_obj_set_style_pad_row(_jog_grid, 4, 0);
@@ -1399,7 +1412,7 @@ void TabletGui::buildJogOverlay(lv_obj_t* screen, int overlay_y) {
 
     for (int i = 0; i < 3; i++) {
         for (int j = 0; j < 4; j++) {
-            lv_obj_t* btn = make_grid_button(jog_increments[i][j + 1], _jog_grid, j + 4, i, &TabletGui::onIncButton);
+            lv_obj_t* btn = make_grid_button(jog_increments[i][j + 1], _jog_grid, j + 5, i, &TabletGui::onIncButton);
             lv_obj_set_style_text_font(lv_obj_get_child(btn, 0), _f24, 0);
             _jog_buttons[i][j] = btn;
         }
@@ -1409,10 +1422,9 @@ void TabletGui::buildJogOverlay(lv_obj_t* screen, int overlay_y) {
 
     //    make_grid_button(LV_SYMBOL_HOME, _jog_grid, 1, 1, &TabletGui::onHomeAll);
 
-    _jog_distance = make_dropdown(
-        _jog_grid, 394, 69, 111, 44, ".001\n.003\n.005\n.01\n.03\n.05\n.1\n.3\n.5\n1\n3\n5\n10\n30\n50\n100\n300\n500", _f28, true);
+    _jog_distance = make_dropdown(_jog_grid, 394, 69, 110, 44, mm_options, _f24, true);
     lv_dropdown_set_dir(_jog_distance, LV_DIR_RIGHT);
-    lv_obj_set_grid_cell(_jog_distance, LV_GRID_ALIGN_STRETCH, 3, 1, LV_GRID_ALIGN_STRETCH, 1, 1);
+    lv_obj_set_grid_cell(_jog_distance, LV_GRID_ALIGN_STRETCH, 4, 1, LV_GRID_ALIGN_STRETCH, 1, 1);
 }
 
 void TabletGui::buildMessagesAndFiles() {
