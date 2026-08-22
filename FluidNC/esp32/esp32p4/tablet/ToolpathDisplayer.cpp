@@ -50,13 +50,78 @@ void ToolpathDisplayer::build(lv_obj_t* parent, int x, int y, int w, int h) {
     lv_obj_set_style_bg_opa(_toolMarker, LV_OPA_COVER, 0);
     lv_obj_add_flag(_toolMarker, LV_OBJ_FLAG_HIDDEN);  // shown once a real position arrives -- see moveTool()
 
+    // ---- Elevator (Z position indicator) -- see the header comment ----
+    static constexpr int32_t kElevatorWidth       = 16;
+    static constexpr int32_t kElevatorMarginRight = 4;
+    static constexpr int32_t kElevatorMarginBottom = 4;
+    static constexpr int32_t kCarHeight            = 16;
+    static constexpr int32_t kCarOverhang          = 6;  // wider than the track so it stands out
+    static constexpr int32_t kLowMarkerHeight      = 8;
+    static constexpr int32_t kLowMarkerOverhang    = 10;  // wider still than the car, for a distinct silhouette
+
+    _elevatorX = _canvasW - kElevatorWidth - kElevatorMarginRight;
+
     // Loaded path's X/Y/Z extent -- see render()'s bbox-text comment.
+    // Right edge anchored just left of the elevator's own column
+    // (including the low marker's overhang, its widest point) rather
+    // than the canvas's right edge, so the two never share the same
+    // horizontal space -- them merely being stacked vertically (label on
+    // top, elevator below) still let a wide reading ("X -123.45 .. 678.90")
+    // overlap the elevator's top if the label's actual rendered height
+    // came out even a little taller than estimated below.
     _bboxLabel = lv_label_create(_canvas);
     lv_obj_set_style_text_font(_bboxLabel, &lv_font_montserrat_20, 0);
     lv_obj_set_style_text_color(_bboxLabel, lv_color_black(), 0);
     lv_obj_set_style_text_align(_bboxLabel, LV_TEXT_ALIGN_RIGHT, 0);
-    lv_obj_align(_bboxLabel, LV_ALIGN_TOP_RIGHT, -4, 2);
+    lv_obj_align(_bboxLabel, LV_ALIGN_TOP_RIGHT, -(_canvasW - _elevatorX + kLowMarkerOverhang + 6), 2);
     lv_obj_add_flag(_bboxLabel, LV_OBJ_FLAG_HIDDEN);  // shown once a path is loaded -- see render()
+    // The bbox label is its own column now (see above), not stacked above
+    // this one, so the shaft can use the canvas's near-full height.
+    static constexpr int32_t kElevatorMarginTop = 4;
+    _elevatorAvailTop                            = kElevatorMarginTop;
+    _elevatorAvailHeight                         = _canvasH - kElevatorMarginBottom - _elevatorAvailTop;
+
+    _elevatorTrack = lv_obj_create(_canvas);
+    lv_obj_remove_style_all(_elevatorTrack);
+    lv_obj_set_width(_elevatorTrack, kElevatorWidth);  // height/pos set per-load -- see positionElevator()
+    lv_obj_set_style_bg_color(_elevatorTrack, lv_palette_lighten(LV_PALETTE_GREY, 3), 0);
+    lv_obj_set_style_bg_opa(_elevatorTrack, LV_OPA_COVER, 0);
+    lv_obj_set_style_border_width(_elevatorTrack, 1, 0);
+    lv_obj_set_style_border_color(_elevatorTrack, lv_palette_main(LV_PALETTE_GREY), 0);
+    lv_obj_set_style_radius(_elevatorTrack, 3, 0);
+    lv_obj_add_flag(_elevatorTrack, LV_OBJ_FLAG_HIDDEN);  // shown once a path is loaded -- see positionElevator()
+
+    // The car (current Z) and low-water marker are both wider than the
+    // track and outlined in black so they read clearly against it (and
+    // against each other, since they can land on/near the same spot) --
+    // just a filled bar the same width as a light gray track tends to
+    // disappear into it.
+    _elevatorCar = lv_obj_create(_canvas);
+    lv_obj_remove_style_all(_elevatorCar);
+    lv_obj_set_size(_elevatorCar, kElevatorWidth + kCarOverhang * 2, kCarHeight);
+    lv_obj_set_style_bg_color(_elevatorCar, lv_palette_main(LV_PALETTE_BLUE), 0);
+    lv_obj_set_style_bg_opa(_elevatorCar, LV_OPA_COVER, 0);
+    lv_obj_set_style_border_width(_elevatorCar, 2, 0);
+    lv_obj_set_style_border_color(_elevatorCar, lv_color_black(), 0);
+    lv_obj_set_style_radius(_elevatorCar, 3, 0);
+    lv_obj_add_flag(_elevatorCar, LV_OBJ_FLAG_HIDDEN);
+
+    _elevatorLow = lv_obj_create(_canvas);
+    lv_obj_remove_style_all(_elevatorLow);
+    lv_obj_set_size(_elevatorLow, kElevatorWidth + kLowMarkerOverhang * 2, kLowMarkerHeight);
+    lv_obj_set_style_bg_color(_elevatorLow, lv_palette_main(LV_PALETTE_ORANGE), 0);
+    lv_obj_set_style_bg_opa(_elevatorLow, LV_OPA_COVER, 0);
+    lv_obj_set_style_border_width(_elevatorLow, 2, 0);
+    lv_obj_set_style_border_color(_elevatorLow, lv_color_black(), 0);
+    lv_obj_add_flag(_elevatorLow, LV_OBJ_FLAG_HIDDEN);
+
+    // The lowest-reached Z value itself, kept next to _elevatorLow --
+    // positioned relative to it (lv_obj_align_to()) in positionElevator()
+    // rather than by hand, since its width changes with the text.
+    _lowestZLabel = lv_label_create(_canvas);
+    lv_obj_set_style_text_font(_lowestZLabel, &lv_font_montserrat_14, 0);
+    lv_obj_set_style_text_color(_lowestZLabel, lv_palette_darken(LV_PALETTE_ORANGE, 2), 0);
+    lv_obj_add_flag(_lowestZLabel, LV_OBJ_FLAG_HIDDEN);
 
     // Draws the default, no-file-loaded view (origin-centered box -- see
     // render()'s comment) immediately, rather than leaving a blank canvas
@@ -221,6 +286,11 @@ void ToolpathDisplayer::render() {
                  wMinX, wMaxX, wMinY, wMaxY, wMinZ, wMaxZ);
         lv_label_set_text(_bboxLabel, bboxText);
         lv_obj_remove_flag(_bboxLabel, LV_OBJ_FLAG_HIDDEN);
+
+        // Z range the elevator display normalizes against -- see
+        // positionElevator().
+        _zMin = wMinZ;
+        _zMax = wMaxZ;
     }
     if (_segments.empty()) {
         lv_obj_add_flag(_bboxLabel, LV_OBJ_FLAG_HIDDEN);
@@ -352,6 +422,7 @@ void ToolpathDisplayer::render() {
     } else {
         lv_obj_add_flag(_toolMarker, LV_OBJ_FLAG_HIDDEN);
     }
+    positionElevator();
 }
 
 void ToolpathDisplayer::moveTool(const ToolpathPoint& pos) {
@@ -362,12 +433,18 @@ void ToolpathDisplayer::moveTool(const ToolpathPoint& pos) {
         // with the tool's own position -- see render()) depends on where
         // the tool is, so it needs a full recompute on every update, not
         // just a reposition within a view that was fit for something
-        // else. render() calls positionToolMarker() itself once it's
-        // done, so this doesn't fall through to that call below.
+        // else. render() calls positionToolMarker()/positionElevator()
+        // itself once it's done, so this doesn't fall through to those
+        // calls below.
         render();
         return;
     }
+    if (!_haveLowestZ || pos.z < _lowestZReached) {
+        _lowestZReached = pos.z;
+        _haveLowestZ    = true;
+    }
     positionToolMarker();
+    positionElevator();
 }
 
 void ToolpathDisplayer::positionToolMarker() {
@@ -408,9 +485,79 @@ void ToolpathDisplayer::positionToolMarker() {
     lv_obj_remove_flag(_toolMarker, LV_OBJ_FLAG_HIDDEN);
 }
 
+void ToolpathDisplayer::resetLowestZ() {
+    _haveLowestZ = false;
+    positionElevator();
+}
+
+void ToolpathDisplayer::positionElevator() {
+    if (!_elevatorTrack) {
+        return;
+    }
+    if (_segments.empty()) {
+        lv_obj_add_flag(_elevatorTrack, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_add_flag(_elevatorCar, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_add_flag(_elevatorLow, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_add_flag(_lowestZLabel, LV_OBJ_FLAG_HIDDEN);
+        return;
+    }
+    lv_obj_remove_flag(_elevatorTrack, LV_OBJ_FLAG_HIDDEN);
+
+    // A path with no Z variation at all (_zMax == _zMin) has nothing
+    // meaningful to show a range of -- shrink the shaft down to a small
+    // fixed size (centered in the available space) instead of stretching
+    // a degenerate range across the whole thing, which would otherwise
+    // look like a real range with both markers just coincidentally
+    // landing on top of each other.
+    static constexpr int32_t kFlatShaftHeight = 28;
+    double                   range            = _zMax - _zMin;
+    bool                     flat             = range <= 1e-6;
+    int32_t                  trackHeight      = flat ? kFlatShaftHeight : _elevatorAvailHeight;
+    int32_t                  trackTop         = flat ? _elevatorAvailTop + (_elevatorAvailHeight - trackHeight) / 2 : _elevatorAvailTop;
+    lv_obj_set_pos(_elevatorTrack, _elevatorX, trackTop);
+    lv_obj_set_height(_elevatorTrack, trackHeight);
+
+    // Maps a Z value to a Y pixel along the (possibly just-shrunk) track:
+    // _zMax at the top (like a real elevator, higher Z is higher up),
+    // _zMin at the bottom; the middle, for a flat range.
+    auto zToY = [&](double z) -> int32_t {
+        double frac = flat ? 0.5 : std::clamp((z - _zMin) / range, 0.0, 1.0);
+        return trackTop + (int32_t)std::lround((1.0 - frac) * trackHeight);
+    };
+
+    int32_t trackWidth = lv_obj_get_width(_elevatorTrack);
+    if (_haveTool) {
+        int32_t carX = _elevatorX + (trackWidth - lv_obj_get_width(_elevatorCar)) / 2;
+        int32_t carY = zToY(_lastToolPos.z) - lv_obj_get_height(_elevatorCar) / 2;
+        lv_obj_set_pos(_elevatorCar, carX, carY);
+        lv_obj_remove_flag(_elevatorCar, LV_OBJ_FLAG_HIDDEN);
+    } else {
+        lv_obj_add_flag(_elevatorCar, LV_OBJ_FLAG_HIDDEN);
+    }
+
+    if (_haveLowestZ) {
+        int32_t lowX = _elevatorX + (trackWidth - lv_obj_get_width(_elevatorLow)) / 2;
+        int32_t lowY = zToY(_lowestZReached) - lv_obj_get_height(_elevatorLow) / 2;
+        lv_obj_set_pos(_elevatorLow, lowX, lowY);
+        lv_obj_remove_flag(_elevatorLow, LV_OBJ_FLAG_HIDDEN);
+
+        char lowText[16];
+        snprintf(lowText, sizeof(lowText), "%.2f", _lowestZReached);
+        lv_label_set_text(_lowestZLabel, lowText);
+        // Relative to _elevatorLow (not a fixed offset) since its own
+        // width changes with the text.
+        lv_obj_align_to(_lowestZLabel, _elevatorLow, LV_ALIGN_OUT_LEFT_MID, -4, 0);
+        lv_obj_remove_flag(_lowestZLabel, LV_OBJ_FLAG_HIDDEN);
+    } else {
+        lv_obj_add_flag(_elevatorLow, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_add_flag(_lowestZLabel, LV_OBJ_FLAG_HIDDEN);
+    }
+}
+
 void ToolpathDisplayer::showToolpath(const std::vector<ToolpathProgramLine>& program) {
     _segments.clear();
-    _sawCut = false;
+    _sawCut      = false;
+    _haveLowestZ = false;  // a (possibly different) file makes any previous low stale
 
     Toolpath tp(*this);
     tp.loadProgram(program);
@@ -420,7 +567,8 @@ void ToolpathDisplayer::showToolpath(const std::vector<ToolpathProgramLine>& pro
 
 void ToolpathDisplayer::showToolpath(const std::vector<std::string>& gcodeLines) {
     _segments.clear();
-    _sawCut = false;
+    _sawCut      = false;
+    _haveLowestZ = false;
 
     Toolpath tp(*this);
     tp.loadFromLines(gcodeLines);

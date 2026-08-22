@@ -1127,6 +1127,7 @@ void TabletGui::update_state(const GrblState& state) {
         } else if (state.stateName == "Run") {
             if (_previous_state == "Idle") {
                 _startTime = milliseconds();
+                _toolpathDisplayer.resetLowestZ();
             } else {
                 uint32_t elapsed = (milliseconds() - _startTime) / 1000;
                 char     buf[16];

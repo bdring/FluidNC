@@ -66,6 +66,13 @@ public:
     // repositioning the marker within the last-computed scale.
     void moveTool(const ToolpathPoint& pos);
 
+    // Forgets the lowest Z reached so far (see the elevator display's
+    // comment on _lowestZReached) -- call when a program actually starts
+    // running, e.g. on the Idle->Run transition (TabletGui::update_state()).
+    // showToolpath() also resets it, since loading a (possibly different)
+    // file makes any previously tracked low irrelevant.
+    void resetLowestZ();
+
 private:
     lv_obj_t*   _canvas    = nullptr;
     lv_color_t* _canvasBuf = nullptr;
@@ -79,6 +86,32 @@ private:
     // The loaded path's own X/Y/Z extent (excluding the tool marker's
     // position), shown top-right -- see render()'s bbox-text comment.
     lv_obj_t* _bboxLabel = nullptr;
+
+    // ---- Elevator (Z position indicator, right edge of the canvas) ----
+    // A thin vertical track spanning the loaded path's own Z extent
+    // (_zMin/_zMax, computed alongside the bbox text -- see render()),
+    // with two markers sliding along it: _elevatorCar at the tool's
+    // current Z, and _elevatorLow (a different color) at the lowest Z
+    // the tool has actually reached since resetLowestZ() -- unlike
+    // _zMin, which is the path's own planned extent, this tracks where
+    // the tool has really been, so it starts at the current Z and can
+    // only move down until reset.
+    lv_obj_t* _elevatorTrack = nullptr;
+    lv_obj_t* _elevatorCar   = nullptr;
+    lv_obj_t* _elevatorLow   = nullptr;
+    lv_obj_t* _lowestZLabel  = nullptr;  // the numeric Z value, next to _elevatorLow -- see positionElevator()
+    int32_t   _elevatorX      = 0;
+    // The full vertical space available for the shaft; positionElevator()
+    // shrinks the actually-drawn track within this when the path has no Z
+    // range to show (_zMax == _zMin), rather than stretching a degenerate
+    // range across the whole thing.
+    int32_t _elevatorAvailTop    = 0;
+    int32_t _elevatorAvailHeight = 0;
+    double    _zMin = 0;
+    double    _zMax = 1;
+    double    _lowestZReached = 0;
+    bool      _haveLowestZ    = false;
+    void      positionElevator();
 
     // Tessellated draw list -- see the file header comment for why arcs
     // are flattened into line segments up front instead of redrawn from
