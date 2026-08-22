@@ -32,6 +32,7 @@
 #include "display/dsi_panel.h"
 #include "display/gt911.h"
 #include "display/displays_config.h"
+#include "audio/beeper.h"
 #include "Logging.h"
 #include "Driver/Console.h"
 #include "Serial.h"  // allChannels
@@ -149,10 +150,20 @@ static void lvglTick(void* param) {
     lv_tick_inc(LVGL_TICK_PERIOD);
 }
 
+// Fires for every completed click/tap on any widget (LVGL dispatches
+// PRESSED/CLICKED/RELEASED to the active input device's own listeners
+// before the target widget's -- see lv_indev.c's send_event()), so this
+// one registration covers every button/dropdown/table in TabletGui without
+// wiring each one individually.
+static void onIndevClicked(lv_event_t* e) {
+    beeper_beep();
+}
+
 void LCDChannel::init() {
     DEV_I2C_Port port = DEV_I2C_Init();
     display_init(port);
     tp_handle = touch_gt911_init(port);
+    beeper_init();
 
     panel_framebuffer = dsi_panel_init(display_cfg);
     if (!panel_framebuffer) {
@@ -194,6 +205,7 @@ void LCDChannel::init() {
     indev_touchpad = lv_indev_create();
     lv_indev_set_type(indev_touchpad, LV_INDEV_TYPE_POINTER);
     lv_indev_set_read_cb(indev_touchpad, my_touchpad_read);
+    lv_indev_add_event_cb(indev_touchpad, onIndevClicked, LV_EVENT_CLICKED, nullptr);
 
     const esp_timer_create_args_t lvgl_timer_args = { .callback = &lvglTick, .name = "lvgl_timer" };
     esp_timer_handle_t            lvgl_timer;
