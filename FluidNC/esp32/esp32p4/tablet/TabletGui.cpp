@@ -260,14 +260,20 @@ void TabletGui::add_message(const std::string& line) {
     lv_textarea_set_cursor_pos(_messages, LV_TEXTAREA_CURSOR_LAST);
 }
 
-void TabletGui::show_overlay(const std::string& name) {
-    // _jog_overlay itself is always visible (see the comment on
-    // _files_overlay in TabletGui.h). Rather than hiding _messages while
-    // browsing files, shrink it to a few lines so recent messages stay
-    // visible above the files view.
-    bool showFiles = (name == "files");
-    lv_obj_set_height(_messages, showFiles ? _messagesCollapsedH : _messagesFullH);
-    set_flag(_files_overlay, LV_OBJ_FLAG_HIDDEN, !showFiles);
+void TabletGui::applyMessagesFilesSplit() {
+    int messagesH = _filesExpanded ? _messagesSmallH : _messagesLargeH;
+    int filesH    = _messagesRegionH - messagesH;
+    lv_obj_set_height(_messages, messagesH);
+    lv_obj_set_pos(_files_overlay, 0, _messagesRegionY + messagesH);
+    lv_obj_set_size(_files_overlay, WIDTH, filesH);
+    lv_obj_set_size(_filestable, WIDTH / 2, filesH);
+    lv_obj_set_size(_gcode, WIDTH - WIDTH / 2, filesH);
+}
+
+void TabletGui::onMessagesClicked(lv_event_t* e) {
+    auto* self          = static_cast<TabletGui*>(lv_event_get_user_data(e));
+    self->_filesExpanded = !self->_filesExpanded;
+    self->applyMessagesFilesSplit();
 }
 
 // ============================================================================
@@ -612,10 +618,6 @@ void TabletGui::onMenuChanged(lv_event_t* e) {
     std::string name  = get_selected_str(obj);
     if (name == "Home") {
         self->sendCommand("$H");
-    } else if (name == "Jog") {
-        self->show_overlay("jog");
-    } else if (name == "Files") {
-        self->show_overlay("files");
     } else if (name == "Probe") {
         // Not implemented in the Python original either.
     } else if (name == "Unlock") {
@@ -1270,7 +1272,7 @@ void TabletGui::build(lv_obj_t* screen) {
     set_left_button(nullptr, LV_SYMBOL_PLAY, RunAction::None);
     set_right_button(nullptr, LV_SYMBOL_STOP, RunAction::None);
 
-    _ddmenu = make_dropdown(_run_area, 681, 11, 111, 50, "Jog\nFiles\nProbe\nUnlock\nReset", _f28, false);
+    _ddmenu = make_dropdown(_run_area, 681, 11, 111, 50, "Probe\nUnlock\nReset", _f28, false);
     lv_dropdown_set_text(_ddmenu, "Menu");
     lv_obj_add_event_cb(_ddmenu, &TabletGui::onMenuChanged, LV_EVENT_VALUE_CHANGED, this);
 
@@ -1290,7 +1292,8 @@ void TabletGui::build(lv_obj_t* screen) {
     // _files_overlay is created further down, once the messages pane's
     // rectangle is known -- it's a child of _jog_overlay sized to just
     // that rectangle, not a full-screen sibling, so the jog controls and
-    // visualizer stay visible while browsing files (see show_overlay()).
+    // toolpath visualizer stay visible alongside it (see
+    // applyMessagesFilesSplit()).
     int jog_overlay_h = lv_obj_get_height(screen) - overlay_y;
     _jog_overlay       = make_area(screen, 0, overlay_y, WIDTH, jog_overlay_h, _theme.jog_bg);
 
@@ -1371,20 +1374,21 @@ void TabletGui::build(lv_obj_t* screen) {
     int                  message_h   = remaining_h / 2;
     int                  toolpath_y  = message_y + message_h;
     int                  toolpath_h  = remaining_h - message_h;
-    _messages       = make_message_box(_jog_overlay, "Messages", 0, message_y, WIDTH, message_h, _f18);
-    _messagesFullH  = message_h;
-    // A few lines' worth of the messages font, plus its top/bottom
-    // padding and top/bottom border, rounded up a bit for breathing room.
-    _messagesCollapsedH = lv_font_get_line_height(_f18) * 3 + 16;
+    _messages = make_message_box(_jog_overlay, "Messages", 0, message_y, WIDTH, message_h, _f18);
+    lv_obj_add_event_cb(_messages, &TabletGui::onMessagesClicked, LV_EVENT_CLICKED, this);
+    _messagesRegionY = message_y;
+    _messagesRegionH = message_h;
+    _messagesLargeH  = message_h * 8 / 10;
+    _messagesSmallH  = message_h - _messagesLargeH;
     _toolpathDisplayer.build(_jog_overlay, 0, toolpath_y, WIDTH, toolpath_h);
 
     // ---- Files / GCode preview (files_overlay) ----
-    // A child of _jog_overlay, occupying the messages pane's rectangle
-    // below the collapsed _messages strip (see show_overlay() and the
-    // comment on _files_overlay in TabletGui.h) -- not the whole
-    // rectangle, so the last few messages stay visible above it.
-    int files_overlay_y = message_y + _messagesCollapsedH;
-    int files_overlay_h = message_h - _messagesCollapsedH;
+    // A child of _jog_overlay, permanently occupying the rest of the
+    // messages pane's rectangle below _messages -- see
+    // applyMessagesFilesSplit(), called once below once _filestable/
+    // _gcode exist, and again from onMessagesClicked().
+    int files_overlay_y = message_y + _messagesLargeH;
+    int files_overlay_h = message_h - _messagesLargeH;
     _files_overlay       = make_area(_jog_overlay, 0, files_overlay_y, WIDTH, files_overlay_h, _theme.files_bg);
 
     static constexpr int gcode_x = WIDTH / 2;
@@ -1429,7 +1433,7 @@ void TabletGui::build(lv_obj_t* screen) {
     lv_obj_add_flag(_gcode, LV_OBJ_FLAG_SEND_DRAW_TASK_EVENTS);
     lv_obj_add_event_cb(_gcode, &TabletGui::onGcodeCellDraw, LV_EVENT_DRAW_TASK_ADDED, this);
 
-    show_overlay("jog");
+    applyMessagesFilesSplit();
 
     // ---- Numpad ----
     _numpad.build(*this, screen, _f28);

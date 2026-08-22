@@ -218,7 +218,6 @@ private:
     void select_menu_option(lv_obj_t* dropdown, const std::string& text);
 
     void add_message(const std::string& line);
-    void show_overlay(const std::string& name);
 
     // ---- Run/Stop buttons (gui.py's make_run_button/set_left_button/etc.) ----
     lv_obj_t* _btnStart = nullptr;
@@ -251,16 +250,23 @@ private:
 
     // ---- Overlays ----
     // _jog_overlay (the jog grid, DRO row, messages pane, and toolpath
-    // visualizer) is always visible now -- only _files_overlay toggles,
-    // and it covers the bottom of the messages pane's rectangle (see
-    // build()), leaving the jog controls above and the visualizer below
-    // in view while browsing files. show_overlay() shrinks _messages down
-    // to _messagesCollapsedH (a few lines) instead of hiding it, so
-    // messages stay visible above _files_overlay.
+    // visualizer) is always visible. _messages and _files_overlay are
+    // BOTH always visible too, permanently stacked within the messages
+    // pane's rectangle (see build()) -- there's no more hidden/shown
+    // overlay switching, just a size split between the two that toggles
+    // between "mostly messages" and "mostly files" when _messages itself
+    // is tapped (see onMessagesClicked()/applyMessagesFilesSplit()).
     lv_obj_t* _jog_overlay   = nullptr;
     lv_obj_t* _files_overlay = nullptr;
-    int       _messagesFullH      = 0;
-    int       _messagesCollapsedH = 0;
+    // The messages pane's rectangle (fixed; only the split between
+    // _messages and _files_overlay within it changes).
+    int  _messagesRegionY = 0;
+    int  _messagesRegionH = 0;
+    int  _messagesLargeH  = 0;  // _messages' height when it has the larger share
+    int  _messagesSmallH  = 0;  // _messages' height when _files_overlay has the larger share
+    bool _filesExpanded   = false;
+    void        applyMessagesFilesSplit();
+    static void onMessagesClicked(lv_event_t* e);
 
     // ---- Zeroing row ----
     static void onZeroButton(lv_event_t* e);
