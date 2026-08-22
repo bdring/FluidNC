@@ -21,6 +21,24 @@ void ToolpathDisplayer::build(lv_obj_t* parent, int x, int y, int w, int h) {
     lv_obj_add_event_cb(_canvas, &ToolpathDisplayer::onClick, LV_EVENT_CLICKED, this);
     lv_obj_add_flag(_canvas, LV_OBJ_FLAG_CLICKABLE);
 
+    // Tool-position marker -- a small circle, child of the canvas so its
+    // coordinates are naturally relative to the canvas's own origin (see
+    // xToPixel()/yToPixel()) and so it renders on top of the canvas's own
+    // raster content automatically (LVGL always draws children after
+    // their parent's own content, and lv_canvas_fill_bg()/lv_draw_line()
+    // only ever touch the canvas's pixel buffer, never its child objects).
+    // Moving it is just lv_obj_set_pos() -- no manual pixel save/restore
+    // needed the way displayer.js's getImageData()/putImageData() dance
+    // was, since LVGL's own compositor handles erasing the old position.
+    static constexpr int32_t kMarkerDiameter = 12;
+    _toolMarker                              = lv_obj_create(_canvas);
+    lv_obj_remove_style_all(_toolMarker);
+    lv_obj_set_size(_toolMarker, kMarkerDiameter, kMarkerDiameter);
+    lv_obj_set_style_radius(_toolMarker, LV_RADIUS_CIRCLE, 0);
+    lv_obj_set_style_bg_color(_toolMarker, lv_color_hex(0xff00ff), 0);  // magenta, matching displayer.js's drawTool()
+    lv_obj_set_style_bg_opa(_toolMarker, LV_OPA_COVER, 0);
+    lv_obj_add_flag(_toolMarker, LV_OBJ_FLAG_HIDDEN);  // shown once a real position arrives -- see moveTool()
+
     clear();
 }
 
@@ -34,15 +52,17 @@ void ToolpathDisplayer::clear() {
 ToolpathDisplayer::Projection ToolpathDisplayer::currentProjection() const {
     if (_viewMode == 1) {
         // topView()
-        return { 1.0, 0.0, 0.0, 1.0 };
+        return { 1.0, 0.0, 0.0, 0.0, 1.0, 0.0 };
     }
-    // obliqueView()
-    return { 0.707, 0.707, -0.707 / 2, 0.707 / 2 };
+    // obliqueView() -- yz=1.0 is what gives the isometric-like "height"
+    // tilt for Z; dropping it (as an earlier version of this file did)
+    // makes Z silently vanish from the oblique projection entirely.
+    return { 0.707, 0.707, 0.0, -0.707 / 2, 0.707 / 2, 1.0 };
 }
 
 ToolpathPoint ToolpathDisplayer::project(const ToolpathPoint& p) const {
     Projection proj = currentProjection();
-    return { p.x * proj.xx + p.y * proj.xy, p.x * proj.yx + p.y * proj.yy, 0 };
+    return { p.x * proj.xx + p.y * proj.xy + p.z * proj.xz, p.x * proj.yx + p.y * proj.yy + p.z * proj.yz, 0 };
 }
 
 void ToolpathDisplayer::addLine(const ToolpathModal& modal, const ToolpathPoint& start, const ToolpathPoint& end) {
@@ -104,7 +124,8 @@ void ToolpathDisplayer::render() {
         return;
     }
     clear();
-    if (_segments.empty()) {
+    if (_segments.empty() && !_haveTool) {
+        lv_obj_add_flag(_toolMarker, LV_OBJ_FLAG_HIDDEN);  // nothing at all to show
         return;
     }
 
@@ -120,6 +141,21 @@ void ToolpathDisplayer::render() {
         maxX             = std::max({ maxX, pa.x, pb.x });
         maxY             = std::max({ maxY, pa.y, pb.y });
     }
+    // The tool marker's own position has to be included in the fit too --
+    // otherwise, if the machine's real position happens to be outside the
+    // loaded path's own extent (parked away from the job, or simply
+    // because Z now genuinely shifts the oblique projection -- see
+    // currentProjection()'s yz coefficient), it lands outside whatever
+    // rectangle got fitted to the path alone and is silently clipped by
+    // the canvas's bounds, in one view but maybe not another (each
+    // projection reshapes the point cloud differently).
+    if (_haveTool) {
+        ToolpathPoint pt = project(_lastToolPos);
+        minX              = std::min(minX, pt.x);
+        minY              = std::min(minY, pt.y);
+        maxX              = std::max(maxX, pt.x);
+        maxY              = std::max(maxY, pt.y);
+    }
 
     double imageWidth  = maxX - minX;
     double imageHeight = maxY - minY;
@@ -134,15 +170,12 @@ void ToolpathDisplayer::render() {
     const double shrink = 0.90;
     double       scaleX = (_canvasW - inset * 2) / imageWidth;
     double       scaleY = (_canvasH - inset * 2) / imageHeight;
-    double       scaler = std::min(scaleX, scaleY) * shrink;
-    if (scaler <= 0) {
-        scaler = 1;
+    _scaler              = std::min(scaleX, scaleY) * shrink;
+    if (_scaler <= 0) {
+        _scaler = 1;
     }
-    double xOffset = inset - minX * scaler;
-    double yOffset = (_canvasH - inset) - minY * (-scaler);
-
-    auto xToPixel = [&](double x) { return (int32_t)std::lround(scaler * x + xOffset); };
-    auto yToPixel = [&](double y) { return (int32_t)std::lround(-scaler * y + yOffset); };
+    _xOffset = inset - minX * _scaler;
+    _yOffset = (_canvasH - inset) - minY * (-_scaler);
 
     lv_layer_t layer;
     lv_canvas_init_layer(_canvas, &layer);
@@ -171,7 +204,7 @@ void ToolpathDisplayer::render() {
     ToolpathPoint origin = project({ 0, 0, 0 });
     int32_t       ox     = xToPixel(origin.x);
     int32_t       oy     = yToPixel(origin.y);
-    int32_t       r      = (int32_t)std::lround(imageWidth * scaler * 0.04);
+    int32_t       r      = (int32_t)std::lround(imageWidth * _scaler * 0.04);
     if (r < 3) {
         r = 3;
     }
@@ -184,6 +217,27 @@ void ToolpathDisplayer::render() {
     lv_draw_line(&layer, &dsc);
 
     lv_canvas_finish_layer(_canvas, &layer);
+
+    // Re-show the tool marker at its last known position, reprojected
+    // against this (possibly just-changed, e.g. via a view-cycle tap)
+    // scale/view -- see moveTool().
+    if (_haveTool) {
+        moveTool(_lastToolPos);
+    } else {
+        lv_obj_add_flag(_toolMarker, LV_OBJ_FLAG_HIDDEN);
+    }
+}
+
+void ToolpathDisplayer::moveTool(const ToolpathPoint& pos) {
+    _lastToolPos = pos;
+    _haveTool    = true;
+    if (!_toolMarker) {
+        return;
+    }
+    ToolpathPoint pp = project(pos);
+    int32_t       r  = lv_obj_get_width(_toolMarker) / 2;
+    lv_obj_set_pos(_toolMarker, xToPixel(pp.x) - r, yToPixel(pp.y) - r);
+    lv_obj_remove_flag(_toolMarker, LV_OBJ_FLAG_HIDDEN);
 }
 
 void ToolpathDisplayer::showToolpath(const std::vector<ToolpathProgramLine>& program) {

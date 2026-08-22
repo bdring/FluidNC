@@ -1078,9 +1078,21 @@ void TabletGui::update_state(const GrblState& state) {
         wco = state.wco;
         wco.resize(6, 0.0f);
     }
+    // Feeds the toolpath visualizer's tool marker (see ToolpathDisplayer::
+    // moveTool()) -- work position, the same coordinate space the preview
+    // itself plots in (both are "as displayed", with WCO/G92 already
+    // applied). Whichever of WPos/MPos this report actually carries wins,
+    // matching the DRO-update loops below (a real status report normally
+    // carries only one of the two, per the $10 status mask).
+    bool          haveToolPos = false;
+    ToolpathPoint toolPos;
     if (!state.wpos.empty()) {
         for (size_t i = 0; i < state.wpos.size() && i < _dros.size(); i++) {
             _dros[i]->set(std::to_string(state.wpos[i]));
+        }
+        if (state.wpos.size() >= 2) {
+            toolPos     = { state.wpos[0], state.wpos[1], state.wpos.size() > 2 ? state.wpos[2] : 0.0 };
+            haveToolPos = true;
         }
     }
     if (!state.mpos.empty()) {
@@ -1088,6 +1100,15 @@ void TabletGui::update_state(const GrblState& state) {
             float w = state.mpos[i] - (i < wco.size() ? wco[i] : 0.0f);
             _dros[i]->set(std::to_string(w));
         }
+        if (state.mpos.size() >= 2) {
+            toolPos.x   = state.mpos[0] - wco[0];
+            toolPos.y   = state.mpos[1] - wco[1];
+            toolPos.z   = state.mpos.size() > 2 ? state.mpos[2] - wco[2] : 0.0;
+            haveToolPos = true;
+        }
+    }
+    if (haveToolPos) {
+        _toolpathDisplayer.moveTool(toolPos);
     }
 }
 

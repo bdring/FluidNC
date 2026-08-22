@@ -206,6 +206,9 @@ void LCDChannel::init() {
     pending_lines_mutex    = xSemaphoreCreateMutex();
     pending_commands_mutex = xSemaphoreCreateMutex();
 
+    // Drives autoReport() in pollLine() -- see its comment.
+    setReportInterval(200);
+
     _gui.build(lv_screen_active());
 
     allChannels.registration(this);
@@ -318,6 +321,12 @@ Error LCDChannel::pollLine(char* line) {
     // is realtime-only; nothing to do here since realtime characters
     // don't go through this queue at all -- see sendRealtimeChar()).
     handle();
+    // Periodic status reports (throttled to the 200ms interval set in
+    // init() -- autoReport() is a no-op between intervals, so it's cheap
+    // to call unconditionally here) keep the DRO/toolpath tool marker
+    // live without relying on the touch-triggered '?' or the connection
+    // watchdog's own manual '?' polling.
+    autoReport();
     if (!line) {
         return Error::NoData;
     }

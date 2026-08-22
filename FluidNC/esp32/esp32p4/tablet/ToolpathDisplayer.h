@@ -29,6 +29,7 @@
 
 #include <lvgl.h>
 
+#include <cmath>
 #include <string>
 #include <vector>
 
@@ -49,11 +50,26 @@ public:
     // Blanks the canvas (e.g. when no file is loaded).
     void clear();
 
+    // Moves the tool marker to `pos` (work-space, same coordinates as the
+    // toolpath's own -- i.e. as-plotted, WCO/G92 already applied by the
+    // caller same as real WPOS is). Call on every real status update
+    // (see TabletGui::update_state()) -- matches displayer.js's
+    // reDrawTool(), but as a genuine LVGL object moved with
+    // lv_obj_set_pos() rather than manual canvas pixel save/restore:
+    // LVGL's own compositor already handles erasing the old position and
+    // drawing the new one when an object moves, so there's no need to
+    // snapshot/restore canvas pixels by hand.
+    void moveTool(const ToolpathPoint& pos);
+
 private:
     lv_obj_t*   _canvas    = nullptr;
     lv_color_t* _canvasBuf = nullptr;
     int32_t     _canvasW   = 0;
     int32_t     _canvasH   = 0;
+
+    // A small circle, child of _canvas so its coordinates are naturally
+    // relative to the canvas's own origin -- see moveTool().
+    lv_obj_t* _toolMarker = nullptr;
 
     // Tessellated draw list -- see the file header comment for why arcs
     // are flattened into line segments up front instead of redrawn from
@@ -71,10 +87,25 @@ private:
     int _viewMode = 0;
 
     struct Projection {
-        double xx, xy, yx, yy;
+        double xx, xy, xz, yx, yy, yz;
     };
     Projection    currentProjection() const;
     ToolpathPoint project(const ToolpathPoint& p) const;
+
+    // Scale/offset from the last render(), reused by moveTool() so it
+    // doesn't need to recompute the bounding box on every position
+    // update -- see xToPixel()/yToPixel().
+    double _scaler  = 1;
+    double _xOffset = 0;
+    double _yOffset = 0;
+    int32_t xToPixel(double x) const { return (int32_t)lround(_scaler * x + _xOffset); }
+    int32_t yToPixel(double y) const { return (int32_t)lround(-_scaler * y + _yOffset); }
+
+    // Last real position reported by TabletGui::update_state(), re-shown
+    // (re-projected against the current view) after every render() --
+    // e.g. after a view-cycle tap, or reloading the same file.
+    ToolpathPoint _lastToolPos;
+    bool          _haveTool = false;
 
     // ---- ToolpathCallback (called once per showToolpath(), building _segments) ----
     void addLine(const ToolpathModal& modal, const ToolpathPoint& start, const ToolpathPoint& end) override;
