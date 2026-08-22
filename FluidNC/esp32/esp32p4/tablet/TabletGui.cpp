@@ -305,16 +305,30 @@ void TabletGui::sendRealtimeChar(char c) {
 TabletGui::DRO::DRO(TabletGui& owner, lv_obj_t* parent, char axis, int x, int y, int w, int h) : _owner(owner), _axis(axis) {
     std::string axisStr(1, axis);
     owner.make_label(parent, x, y, 32, h, axisStr, owner._f28);
-    _button = owner.basic_button(parent, x + 30, y, w, h, owner._f28);
-    _label  = owner.interior_text(_button, "0.000");
+    _button   = owner.basic_button(parent, x + 30, y, w, h, owner._f28);
+    _label    = owner.interior_text(_button, "0.000");
     _bg_color = lv_obj_get_style_bg_color(_button, 0);
     lv_obj_add_event_cb(_button, &DRO::onClick, LV_EVENT_CLICKED, this);
+
+    // MPos, directly on parent (the DRO bar's own background) rather
+    // than on a button of its own, so it's just plain text -- no
+    // outline/border/background to visually compete with the WPos box
+    // above it.
+    static constexpr int kMposH = 28;
+    _mpos_label                 = owner.make_label(parent, x + 30, y + h + 5, w, kMposH, "0.000", owner._f28);
+    lv_obj_set_style_text_color(_mpos_label, lv_palette_lighten(LV_PALETTE_GREY, 2), 0);
 }
 
 void TabletGui::DRO::set(const std::string& value) {
     float f = 0;
     sscanf(value.c_str(), "%f", &f);
     lv_label_set_text(_label, _owner.format_dro(_axis, f).c_str());
+}
+
+void TabletGui::DRO::set_mpos(const std::string& value) {
+    float f = 0;
+    sscanf(value.c_str(), "%f", &f);
+    lv_label_set_text(_mpos_label, _owner.format_dro(_axis, f).c_str());
 }
 
 std::string TabletGui::DRO::get() const {
@@ -695,10 +709,7 @@ void TabletGui::goto_axis_pos(char axis, const std::string& coord) {
 
 void TabletGui::onToggleUnits(lv_event_t* e) {
     auto* self = static_cast<TabletGui*>(lv_event_get_user_data(e));
-    // Faithful to the Python original's toggle_units(), which has a
-    // latent bug: both branches of its ternary send 'G21', so this never
-    // actually toggles anything. Ported as-is.
-    self->sendCommand("G21");
+    self->sendCommand(self->in_inches() ? "G21" : "G20");
 }
 
 // ============================================================================
@@ -1165,6 +1176,11 @@ void TabletGui::update_state(const GrblState& state) {
     if (!state.wpos.empty()) {
         for (size_t i = 0; i < state.wpos.size() && i < _dros.size(); i++) {
             _dros[i]->set(std::to_string(state.wpos[i]));
+            // This report didn't carry a raw MPos, but WPos + the last
+            // known WCO gives the same value (the inverse of the
+            // mpos-to-wpos conversion just below).
+            float m = state.wpos[i] + (i < wco.size() ? wco[i] : 0.0f);
+            _dros[i]->set_mpos(std::to_string(m));
         }
         if (state.wpos.size() >= 2) {
             toolPos     = { state.wpos[0], state.wpos[1], state.wpos.size() > 2 ? state.wpos[2] : 0.0 };
@@ -1175,6 +1191,7 @@ void TabletGui::update_state(const GrblState& state) {
         for (size_t i = 0; i < state.mpos.size() && i < _dros.size(); i++) {
             float w = state.mpos[i] - (i < wco.size() ? wco[i] : 0.0f);
             _dros[i]->set(std::to_string(w));
+            _dros[i]->set_mpos(std::to_string(state.mpos[i]));
         }
         if (state.mpos.size() >= 2) {
             toolPos.x   = state.mpos[0] - wco[0];
@@ -1255,16 +1272,18 @@ void TabletGui::build(lv_obj_t* screen) {
     lv_obj_set_scrollbar_mode(screen, LV_SCROLLBAR_MODE_OFF);
     lv_obj_set_style_bg_opa(screen, 0, 0);
 
-    buildRunBar(screen);
-    buildDroBar(screen);
-    buildJogOverlay(screen);
+    int y = 0;
+    y     = buildRunBar(screen, y);
+    y     = buildDroBar(screen, y);
+    buildJogOverlay(screen, y);
     buildMessagesAndFiles();
     buildNumpad(screen);
     finishStartup(screen);
 }
 
-void TabletGui::buildRunBar(lv_obj_t* screen) {
-    _run_area = make_area(screen, 0, 0, WIDTH, 70, _theme.run_bg);
+int TabletGui::buildRunBar(lv_obj_t* screen, int y) {
+    static constexpr int run_bar_h = 70;
+    _run_area                       = make_area(screen, 0, y, WIDTH, run_bar_h, _theme.run_bg);
 
     _btnStart = basic_button(_run_area, 238, 11, 160, 50, _f28);
     lv_obj_set_style_bg_color(_btnStart, _theme.disabled_bg, 0);
@@ -1287,22 +1306,40 @@ void TabletGui::buildRunBar(lv_obj_t* screen) {
 
     _state_name = make_label(_run_area, 10, 10, 220, 50, "N/C", _f28);
     _runtime    = make_label(_run_area, 579, 10, 92, 50, "0:00", _f28);
+
+    return y + run_bar_h;
 }
 
-void TabletGui::buildDroBar(lv_obj_t* screen) {
-    _dro_area = make_area(screen, 0, 70, WIDTH, 65, _theme.dro_bg);
+int TabletGui::buildDroBar(lv_obj_t* screen, int y) {
+    // Taller than the original 65 to fit the MPos line DRO now shows
+    // below its WPos box -- see DRO's constructor.
+    static constexpr int dro_bar_h = 100;
+    _dro_area                      = make_area(screen, 0, y, WIDTH, dro_bar_h, _theme.dro_bg);
 
-    _units = make_button("mm", _dro_area, 7, 7, 71, 50, _f28, &TabletGui::onToggleUnits);
+    _units = make_button("mm", _dro_area, 7, 53, 72, 42, _f28, &TabletGui::onToggleUnits);
 
-    _dros.push_back(new DRO(*this, _dro_area, 'X', 96, 10, 140, 45));
-    _dros.push_back(new DRO(*this, _dro_area, 'Y', 276, 10, 140, 45));
-    _dros.push_back(new DRO(*this, _dro_area, 'Z', 458, 10, 140, 45));
-    _dros.push_back(new DRO(*this, _dro_area, 'A', 634, 10, 130, 45));
+    _wcs = make_dropdown(_dro_area, 7, 6, 72, 45, "G54\nG55\nG56\nG57\nG58\nG59", _f28, false);
+    lv_obj_add_event_cb(_wcs, &TabletGui::onWcsChanged, LV_EVENT_VALUE_CHANGED, this);
+
+    int dro_top    = 10;
+    int dro_height = 45;
+    int dro_width  = 140;
+    int dro_start  = 96;
+
+    int         n_axis    = 4;
+    std::string axes      = n_axis == 4 ? "XYZA" : "XYZ";
+    int         dro_pitch = (WIDTH - dro_start) / n_axis;
+
+    for (const char& axis : std::string("XYZA")) {
+        _dros.push_back(new DRO(*this, _dro_area, axis, dro_start, dro_top, dro_width, dro_height));
+        dro_start += dro_pitch;
+    }
+
+    return y + dro_bar_h;
 }
 
-void TabletGui::buildJogOverlay(lv_obj_t* screen) {
+void TabletGui::buildJogOverlay(lv_obj_t* screen, int overlay_y) {
     // ---- Overlay ----
-    static constexpr int overlay_y = 135;
     // jog_overlay_h reaches all the way to the bottom of the physical
     // screen instead of stopping at the original 800x480 pixel-exact
     // port's bottom edge, so the messages box below the jog grid (and the
@@ -1314,16 +1351,16 @@ void TabletGui::buildJogOverlay(lv_obj_t* screen) {
     // controls and toolpath visualizer stay visible alongside it (see
     // applyMessagesFilesSplit()).
     int jog_overlay_h = lv_obj_get_height(screen) - overlay_y;
-    _jog_overlay       = make_area(screen, 0, overlay_y, WIDTH, jog_overlay_h, _theme.jog_bg);
-    _jogOverlayH        = jog_overlay_h;
+    _jog_overlay      = make_area(screen, 0, overlay_y, WIDTH, jog_overlay_h, _theme.jog_bg);
+    _jogOverlayH      = jog_overlay_h;
 
     // ---- Zeroing row (zeroing_h is 0 in the Python original -- kept for
     // fidelity, it's an invisible/collapsed row) ----
-    static constexpr int zeroing_y = 0;
-    static constexpr int zeroing_h = 0;
-    lv_obj_t*             zeroing_area = make_area(_jog_overlay, 0, zeroing_y, WIDTH, zeroing_h, _theme.zeroing_bg);
-    static const int32_t  zeroingCols[] = { 84, 78, 80, 78, 80, 78, 80, 72, 72, LV_GRID_TEMPLATE_LAST };
-    static const int32_t  zeroingRows[] = { 45, LV_GRID_TEMPLATE_LAST };
+    static constexpr int zeroing_y     = 0;
+    static constexpr int zeroing_h     = 0;
+    lv_obj_t*            zeroing_area  = make_area(_jog_overlay, 0, zeroing_y, WIDTH, zeroing_h, _theme.zeroing_bg);
+    static const int32_t zeroingCols[] = { 84, 78, 80, 78, 80, 78, 80, 72, 72, LV_GRID_TEMPLATE_LAST };
+    static const int32_t zeroingRows[] = { 45, LV_GRID_TEMPLATE_LAST };
     lv_obj_set_grid_dsc_array(zeroing_area, zeroingCols, zeroingRows);
     lv_obj_set_style_pad_all(zeroing_area, 3, 0);
     make_grid_button("X=0", zeroing_area, 1, 0, &TabletGui::onZeroButton);
@@ -1343,10 +1380,10 @@ void TabletGui::buildJogOverlay(lv_obj_t* screen) {
     // ---- Jog grid ----
     static constexpr int jog_grid_y = homing_y + homing_h;
     static constexpr int jog_grid_h = 172;
-    _jog_grid = make_area(_jog_overlay, 0, jog_grid_y, WIDTH, jog_grid_h, _theme.jog_bg);
-    _belowJogGridY = jog_grid_y + jog_grid_h;
-    static const int32_t jogCols[] = { 118, 118, 118, 118, 60, 60, 60, 60, LV_GRID_TEMPLATE_LAST };
-    static const int32_t jogRows[] = { 53, 53, 53, LV_GRID_TEMPLATE_LAST };
+    _jog_grid                       = make_area(_jog_overlay, 0, jog_grid_y, WIDTH, jog_grid_h, _theme.jog_bg);
+    _belowJogGridY                  = jog_grid_y + jog_grid_h;
+    static const int32_t jogCols[]  = { 118, 118, 118, 118, 60, 60, 60, 60, LV_GRID_TEMPLATE_LAST };
+    static const int32_t jogRows[]  = { 53, 53, 53, LV_GRID_TEMPLATE_LAST };
     lv_obj_set_grid_dsc_array(_jog_grid, jogCols, jogRows);
     lv_obj_set_style_pad_all(_jog_grid, 3, 0);
     lv_obj_set_style_pad_row(_jog_grid, 4, 0);
@@ -1370,13 +1407,10 @@ void TabletGui::buildJogOverlay(lv_obj_t* screen) {
 
     _distance_mode = make_grid_button("G90", _jog_grid, 0, 2);
 
-    _wcs = make_dropdown(_jog_grid, 8, 6, 72, 45, "G54\nG55\nG56\nG57\nG58\nG59", _f28, false);
-    lv_obj_add_event_cb(_wcs, &TabletGui::onWcsChanged, LV_EVENT_VALUE_CHANGED, this);
+    //    make_grid_button(LV_SYMBOL_HOME, _jog_grid, 1, 1, &TabletGui::onHomeAll);
 
-    make_grid_button(LV_SYMBOL_HOME, _jog_grid, 1, 1, &TabletGui::onHomeAll);
-
-    _jog_distance = make_dropdown(_jog_grid, 394, 69, 111, 44,
-                                   ".001\n.003\n.005\n.01\n.03\n.05\n.1\n.3\n.5\n1\n3\n5\n10\n30\n50\n100\n300\n500", _f28, true);
+    _jog_distance = make_dropdown(
+        _jog_grid, 394, 69, 111, 44, ".001\n.003\n.005\n.01\n.03\n.05\n.1\n.3\n.5\n1\n3\n5\n10\n30\n50\n100\n300\n500", _f28, true);
     lv_dropdown_set_dir(_jog_distance, LV_DIR_RIGHT);
     lv_obj_set_grid_cell(_jog_distance, LV_GRID_ALIGN_STRETCH, 3, 1, LV_GRID_ALIGN_STRETCH, 1, 1);
 }

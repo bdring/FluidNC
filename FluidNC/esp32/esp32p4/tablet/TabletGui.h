@@ -65,9 +65,14 @@ private:
     ToolpathDisplayer   _toolpathDisplayer;
 
     // ---- build() sections, run in this order (see build()'s body) ----
-    void buildRunBar(lv_obj_t* screen);
-    void buildDroBar(lv_obj_t* screen);
-    void buildJogOverlay(lv_obj_t* screen);
+    // Each section that stacks vertically above the next (run bar -> DRO
+    // bar -> jog overlay) takes the Y its own area starts at and returns
+    // the Y just below it (its own top + height), so build() can just
+    // accumulate a running cursor instead of each section separately
+    // hardcoding where the previous one's bottom edge happens to be.
+    int  buildRunBar(lv_obj_t* screen, int y);
+    int  buildDroBar(lv_obj_t* screen, int y);
+    void buildJogOverlay(lv_obj_t* screen, int y);
     void buildMessagesAndFiles();  // within _jog_overlay, already built by buildJogOverlay()
     // Layout handed from buildJogOverlay() to buildMessagesAndFiles() --
     // NOT read back via lv_obj_get_y()/lv_obj_get_height() on the objects
@@ -154,13 +159,18 @@ private:
         void lowlight();
         void arm(bool armed);
 
+        // Machine position, shown as plain text below the WPos box (no
+        // button/border/background of its own -- see the constructor).
+        void set_mpos(const std::string& value);
+
         char axis() const { return _axis; }
 
     private:
         TabletGui& _owner;
         char        _axis;
-        lv_obj_t*   _button = nullptr;
-        lv_obj_t*   _label  = nullptr;
+        lv_obj_t*   _button     = nullptr;
+        lv_obj_t*   _label      = nullptr;
+        lv_obj_t*   _mpos_label = nullptr;
         lv_color_t  _bg_color {};
 
         static void onClick(lv_event_t* e);
