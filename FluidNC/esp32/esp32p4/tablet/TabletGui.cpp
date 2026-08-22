@@ -1255,7 +1255,15 @@ void TabletGui::build(lv_obj_t* screen) {
     lv_obj_set_scrollbar_mode(screen, LV_SCROLLBAR_MODE_OFF);
     lv_obj_set_style_bg_opa(screen, 0, 0);
 
-    // ---- Run/status bar ----
+    buildRunBar(screen);
+    buildDroBar(screen);
+    buildJogOverlay(screen);
+    buildMessagesAndFiles();
+    buildNumpad(screen);
+    finishStartup(screen);
+}
+
+void TabletGui::buildRunBar(lv_obj_t* screen) {
     _run_area = make_area(screen, 0, 0, WIDTH, 70, _theme.run_bg);
 
     _btnStart = basic_button(_run_area, 238, 11, 160, 50, _f28);
@@ -1279,24 +1287,10 @@ void TabletGui::build(lv_obj_t* screen) {
 
     _state_name = make_label(_run_area, 10, 10, 220, 50, "N/C", _f28);
     _runtime    = make_label(_run_area, 579, 10, 92, 50, "0:00", _f28);
+}
 
-    // ---- DRO bar ----
+void TabletGui::buildDroBar(lv_obj_t* screen) {
     _dro_area = make_area(screen, 0, 70, WIDTH, 65, _theme.dro_bg);
-
-    // ---- Overlays ----
-    static constexpr int overlay_y = 135;
-    // jog_overlay_h reaches all the way to the bottom of the physical
-    // screen instead of stopping at the original 800x480 pixel-exact
-    // port's bottom edge, so the messages box below the jog grid (and the
-    // toolpath visualizer below that) can grow into what would otherwise
-    // be blank space now that the panel isn't rotated to landscape.
-    // _files_overlay is created further down, once the messages pane's
-    // rectangle is known -- it's a child of _jog_overlay sized to just
-    // that rectangle, not a full-screen sibling, so the jog controls and
-    // toolpath visualizer stay visible alongside it (see
-    // applyMessagesFilesSplit()).
-    int jog_overlay_h = lv_obj_get_height(screen) - overlay_y;
-    _jog_overlay       = make_area(screen, 0, overlay_y, WIDTH, jog_overlay_h, _theme.jog_bg);
 
     _units = make_button("mm", _dro_area, 7, 7, 71, 50, _f28, &TabletGui::onToggleUnits);
 
@@ -1304,6 +1298,24 @@ void TabletGui::build(lv_obj_t* screen) {
     _dros.push_back(new DRO(*this, _dro_area, 'Y', 276, 10, 140, 45));
     _dros.push_back(new DRO(*this, _dro_area, 'Z', 458, 10, 140, 45));
     _dros.push_back(new DRO(*this, _dro_area, 'A', 634, 10, 130, 45));
+}
+
+void TabletGui::buildJogOverlay(lv_obj_t* screen) {
+    // ---- Overlay ----
+    static constexpr int overlay_y = 135;
+    // jog_overlay_h reaches all the way to the bottom of the physical
+    // screen instead of stopping at the original 800x480 pixel-exact
+    // port's bottom edge, so the messages box below the jog grid (and the
+    // toolpath visualizer below that) can grow into what would otherwise
+    // be blank space now that the panel isn't rotated to landscape.
+    // _files_overlay is created in buildMessagesAndFiles(), once the
+    // messages pane's rectangle is known -- it's a child of _jog_overlay
+    // sized to just that rectangle, not a full-screen sibling, so the jog
+    // controls and toolpath visualizer stay visible alongside it (see
+    // applyMessagesFilesSplit()).
+    int jog_overlay_h = lv_obj_get_height(screen) - overlay_y;
+    _jog_overlay       = make_area(screen, 0, overlay_y, WIDTH, jog_overlay_h, _theme.jog_bg);
+    _jogOverlayH        = jog_overlay_h;
 
     // ---- Zeroing row (zeroing_h is 0 in the Python original -- kept for
     // fidelity, it's an invisible/collapsed row) ----
@@ -1332,6 +1344,7 @@ void TabletGui::build(lv_obj_t* screen) {
     static constexpr int jog_grid_y = homing_y + homing_h;
     static constexpr int jog_grid_h = 172;
     _jog_grid = make_area(_jog_overlay, 0, jog_grid_y, WIDTH, jog_grid_h, _theme.jog_bg);
+    _belowJogGridY = jog_grid_y + jog_grid_h;
     static const int32_t jogCols[] = { 118, 118, 118, 118, 60, 60, 60, 60, LV_GRID_TEMPLATE_LAST };
     static const int32_t jogRows[] = { 53, 53, 53, LV_GRID_TEMPLATE_LAST };
     lv_obj_set_grid_dsc_array(_jog_grid, jogCols, jogRows);
@@ -1366,15 +1379,17 @@ void TabletGui::build(lv_obj_t* screen) {
                                    ".001\n.003\n.005\n.01\n.03\n.05\n.1\n.3\n.5\n1\n3\n5\n10\n30\n50\n100\n300\n500", _f28, true);
     lv_dropdown_set_dir(_jog_distance, LV_DIR_RIGHT);
     lv_obj_set_grid_cell(_jog_distance, LV_GRID_ALIGN_STRETCH, 3, 1, LV_GRID_ALIGN_STRETCH, 1, 1);
+}
 
+void TabletGui::buildMessagesAndFiles() {
     // ---- Messages / toolpath visualizer (the space below the jog grid,
     // split in half vertically: messages on top, the loaded file's
     // toolpath preview below) ----
-    static constexpr int message_y   = jog_grid_y + jog_grid_h;
-    int                  remaining_h = jog_overlay_h - message_y;
-    int                  message_h   = remaining_h / 2;
-    int                  toolpath_y  = message_y + message_h;
-    int                  toolpath_h  = remaining_h - message_h;
+    int message_y   = _belowJogGridY;
+    int remaining_h = _jogOverlayH - message_y;
+    int message_h     = remaining_h / 2;
+    int toolpath_y    = message_y + message_h;
+    int toolpath_h    = remaining_h - message_h;
     _messages = make_message_box(_jog_overlay, "Messages", 0, message_y, WIDTH, message_h, _f18);
     lv_obj_add_event_cb(_messages, &TabletGui::onMessagesClicked, LV_EVENT_CLICKED, this);
     _messagesRegionY = message_y;
@@ -1435,10 +1450,13 @@ void TabletGui::build(lv_obj_t* screen) {
     lv_obj_add_event_cb(_gcode, &TabletGui::onGcodeCellDraw, LV_EVENT_DRAW_TASK_ADDED, this);
 
     applyMessagesFilesSplit();
+}
 
-    // ---- Numpad ----
+void TabletGui::buildNumpad(lv_obj_t* screen) {
     _numpad.build(*this, screen, _f28);
+}
 
+void TabletGui::finishStartup(lv_obj_t* screen) {
     lv_obj_update_layout(screen);
 
     // ---- Startup, matching gui.py's tail end ----

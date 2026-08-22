@@ -64,6 +64,23 @@ private:
     FluidNCJsonParser   _json { *this };
     ToolpathDisplayer   _toolpathDisplayer;
 
+    // ---- build() sections, run in this order (see build()'s body) ----
+    void buildRunBar(lv_obj_t* screen);
+    void buildDroBar(lv_obj_t* screen);
+    void buildJogOverlay(lv_obj_t* screen);
+    void buildMessagesAndFiles();  // within _jog_overlay, already built by buildJogOverlay()
+    // Layout handed from buildJogOverlay() to buildMessagesAndFiles() --
+    // NOT read back via lv_obj_get_y()/lv_obj_get_height() on the objects
+    // buildJogOverlay() just created: those report LVGL's *computed*
+    // coords, which are only populated by a layout pass that hasn't run
+    // yet at this point (build() doesn't call lv_obj_update_layout()
+    // until finishStartup(), at the very end) -- they'd all still read
+    // back as 0 here.
+    int _jogOverlayH  = 0;
+    int _belowJogGridY = 0;
+    void buildNumpad(lv_obj_t* screen);
+    void finishStartup(lv_obj_t* screen);
+
     // ---- Toolpath visualizer / gcode-preview loading ----
     // Recursively fetches the loaded file's entire content, plus the
     // entire content of every file it $sd/run=/$localfs/run=-references
