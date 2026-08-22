@@ -228,6 +228,12 @@ private:
 
     // ---- Widget-building helpers (gui.py's make_area/basic_button/etc.) ----
     lv_obj_t* make_area(lv_obj_t* parent, int x, int y, int w, int h, lv_color_t color);
+    // The border/radius/bg/font/text-color/text-align styling basic_style()
+    // applies, without the absolute lv_obj_set_pos()/set_size() it also
+    // does -- split out so grid-cell widgets (positioned via
+    // lv_obj_set_grid_cell(), not x/y/w/h) can share it too. See
+    // make_grid_button().
+    void      style_widget(lv_obj_t* obj, const lv_font_t* font);
     void      basic_style(lv_obj_t* obj, int x, int y, int w, int h, const lv_font_t* font);
     lv_obj_t* basic_button(lv_obj_t* parent, int x, int y, int w, int h, const lv_font_t* font);
     lv_obj_t* interior_text(lv_obj_t* parent, const std::string& text);

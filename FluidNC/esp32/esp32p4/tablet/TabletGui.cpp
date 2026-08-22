@@ -55,9 +55,7 @@ lv_obj_t* TabletGui::make_area(lv_obj_t* parent, int x, int y, int w, int h, lv_
     return area;
 }
 
-void TabletGui::basic_style(lv_obj_t* obj, int x, int y, int w, int h, const lv_font_t* font) {
-    lv_obj_set_pos(obj, x, y);
-    lv_obj_set_size(obj, w, h);
+void TabletGui::style_widget(lv_obj_t* obj, const lv_font_t* font) {
     lv_obj_set_style_border_width(obj, _theme.border_width, 0);
     lv_obj_set_style_radius(obj, _theme.radius, 0);
     lv_obj_set_style_pad_all(obj, 0, 0);
@@ -66,6 +64,12 @@ void TabletGui::basic_style(lv_obj_t* obj, int x, int y, int w, int h, const lv_
     lv_obj_set_style_text_color(obj, _theme.fg, 0);
     lv_obj_set_style_text_align(obj, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_set_style_border_color(obj, _theme.border_color, 0);
+}
+
+void TabletGui::basic_style(lv_obj_t* obj, int x, int y, int w, int h, const lv_font_t* font) {
+    lv_obj_set_pos(obj, x, y);
+    lv_obj_set_size(obj, w, h);
+    style_widget(obj, font);
 }
 
 lv_obj_t* TabletGui::basic_button(lv_obj_t* parent, int x, int y, int w, int h, const lv_font_t* font) {
@@ -148,20 +152,16 @@ lv_obj_t* TabletGui::make_grid_button(const char* text, lv_obj_t* container, int
     lv_obj_t* obj = lv_obj_create(container);
     lv_obj_set_grid_cell(obj, LV_GRID_ALIGN_STRETCH, col, 1, LV_GRID_ALIGN_STRETCH, row, 1);
     lv_obj_set_scrollbar_mode(obj, LV_SCROLLBAR_MODE_OFF);
-    lv_obj_set_style_border_width(obj, 1, 0);
-    lv_obj_set_style_radius(obj, _theme.radius, 0);
-    lv_obj_set_style_border_color(obj, _theme.border_color, 0);
-    lv_obj_set_style_bg_color(obj, _theme.bg, 0);
+    style_widget(obj, _f28);
 
-    lv_obj_t* label = lv_label_create(obj);
-    lv_label_set_text(label, text);
-    lv_obj_set_style_text_font(label, _f28, 0);
-    lv_obj_center(label);
-    lv_obj_set_style_text_color(label, _theme.fg, 0);
+    lv_obj_t* label = interior_text(obj, text);
+    lv_obj_set_width(label, lv_pct(100));
 
     if (cb) {
         lv_obj_add_event_cb(obj, cb, LV_EVENT_CLICKED, this);
     } else {
+        // A plain grid-position marker (no click action) -- invisible
+        // except for its label, unlike a real button.
         lv_obj_set_style_bg_opa(obj, 0, 0);
         lv_obj_set_style_border_width(obj, 0, 0);
     }
