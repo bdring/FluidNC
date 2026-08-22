@@ -109,8 +109,15 @@ void FluidNCJsonParser::FilesListListener::endObject() {
 }
 
 void FluidNCJsonParser::FileLinesListener::startArray() {
+    // "file_lines" is always the first key fileShowSome() (FileCommands.cpp)
+    // emits, so this is the reliable "start of a new response" hook --
+    // clear everything else here too, or a stale _error from a previous
+    // failed fetch would leak into the next successful one.
     _lines.clear();
-    _inArray = true;
+    _inArray   = true;
+    _firstLine = 0;
+    _path.clear();
+    _error.clear();
 }
 
 void FluidNCJsonParser::FileLinesListener::endArray() {
@@ -130,11 +137,13 @@ void FluidNCJsonParser::FileLinesListener::value(String value) {
         _firstLine = value.toInt();
     } else if (_key == "path") {
         _path = v;
+    } else if (_key == "error") {
+        _error = v;
     }
     _key = "";
 }
 
 void FluidNCJsonParser::FileLinesListener::endObject() {
     _owner.toInitialListener();
-    _owner._callback.onFileLines(_firstLine, _lines, _path);
+    _owner._callback.onFileLines(_firstLine, _lines, _path, _error);
 }

@@ -82,14 +82,26 @@ private:
     // before the first's response arrives would make it impossible to
     // tell which response belongs to which -- see startToolpathLoad()'s
     // comment for the actual sequencing.
+    // A queued sub-file fetch, remembering which line of which
+    // already-fetched file referenced it -- so if the fetch comes back
+    // with an error, that referencing line can be highlighted (see
+    // onFileLines()/highlightGcodeLine()) when it's visible in the
+    // gcode-preview table, i.e. when parentPath == _toolpathTopLevelPath.
+    struct PendingSubFileFetch {
+        std::string qualifiedPath;
+        std::string parentPath;
+        int         parentLine;
+    };
     std::map<std::string, std::vector<std::string>> _toolpathFileCache;
-    std::vector<std::string>                         _toolpathFetchQueue;    // qualified paths still needing a fetch
+    std::vector<PendingSubFileFetch>                 _toolpathFetchQueue;
     std::string                                       _toolpathTopLevelPath;  // key into _toolpathFileCache for the loaded file itself
     std::string                                       _toolpathFetchingPath;  // path currently in flight; empty = idle
+    std::string                                       _toolpathFetchingParentPath;
+    int                                                _toolpathFetchingParentLine = -1;
 
     void startToolpathLoad(const std::string& path);
     void continueToolpathLoad();
-    void scanForSubFileRefs(const std::vector<std::string>& lines);
+    void scanForSubFileRefs(const std::string& parentPath, const std::vector<std::string>& lines);
 
     // ---- GrblParserCallback ----
     void update_state(const GrblState& state) override;
@@ -104,7 +116,8 @@ private:
 
     // ---- FluidNCJsonCallback ----
     void onFilesList(const std::vector<FileInfo>& files) override;
-    void onFileLines(int firstLine, const std::vector<std::string>& lines, const std::string& path) override;
+    void onFileLines(int firstLine, const std::vector<std::string>& lines, const std::string& path,
+                      const std::string& error) override;
 
     // ---- Output (Python's sendCommand()/sendRealtimeChar()) ----
     void sendCommand(const std::string& msg);
@@ -239,12 +252,15 @@ private:
     // ---- Overlays ----
     // _jog_overlay (the jog grid, DRO row, messages pane, and toolpath
     // visualizer) is always visible now -- only _files_overlay toggles,
-    // and it covers just the messages pane's rectangle (see build()),
-    // leaving the jog controls above and the visualizer below in view
-    // while browsing files. show_overlay() just swaps _files_overlay
-    // for _messages within that one rectangle.
+    // and it covers the bottom of the messages pane's rectangle (see
+    // build()), leaving the jog controls above and the visualizer below
+    // in view while browsing files. show_overlay() shrinks _messages down
+    // to _messagesCollapsedH (a few lines) instead of hiding it, so
+    // messages stay visible above _files_overlay.
     lv_obj_t* _jog_overlay   = nullptr;
     lv_obj_t* _files_overlay = nullptr;
+    int       _messagesFullH      = 0;
+    int       _messagesCollapsedH = 0;
 
     // ---- Zeroing row ----
     static void onZeroButton(lv_event_t* e);
@@ -276,6 +292,13 @@ private:
     std::deque<std::string> _messageLines;
     lv_obj_t* _filestable = nullptr;
     lv_obj_t* _gcode      = nullptr;
+    // Row currently highlighted red in _gcode (a sub-file reference that
+    // failed to load -- see onFileLines()), or -1 if none. Row 0 is the
+    // header, so this is always a 1-based line index when set.
+    int _gcodeErrorRow = -1;
+    void highlightGcodeLine(int lineIndex);
+    void clearGcodeHighlight();
+    static void onGcodeCellDraw(lv_event_t* e);
 
     std::string  _dirName  = "/sd";
     int          _dirLevel = 0;

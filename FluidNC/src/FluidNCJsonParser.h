@@ -42,7 +42,10 @@ struct FileInfo {
 class FluidNCJsonCallback {
 public:
     virtual void onFilesList(const std::vector<FileInfo>& files) {}
-    virtual void onFileLines(int firstLine, const std::vector<std::string>& lines, const std::string& path) {}
+    // error is non-empty (and lines/path meaningless) when fileShowSome()
+    // (FileCommands.cpp) couldn't open the requested file.
+    virtual void onFileLines(int firstLine, const std::vector<std::string>& lines, const std::string& path,
+                              const std::string& error) {}
 
     virtual ~FluidNCJsonCallback() = default;
 };
@@ -154,6 +157,7 @@ private:
         std::vector<std::string> _lines;
         int                 _firstLine = 0;
         std::string         _path;
+        std::string         _error;
     };
 
     JsonStreamingParser _parser;

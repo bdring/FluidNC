@@ -262,11 +262,12 @@ void TabletGui::add_message(const std::string& line) {
 
 void TabletGui::show_overlay(const std::string& name) {
     // _jog_overlay itself is always visible (see the comment on
-    // _files_overlay in TabletGui.h) -- this just swaps _files_overlay
-    // for _messages within the messages pane's rectangle.
+    // _files_overlay in TabletGui.h). Rather than hiding _messages while
+    // browsing files, shrink it to a few lines so recent messages stay
+    // visible above the files view.
     bool showFiles = (name == "files");
+    lv_obj_set_height(_messages, showFiles ? _messagesCollapsedH : _messagesFullH);
     set_flag(_files_overlay, LV_OBJ_FLAG_HIDDEN, !showFiles);
-    set_flag(_messages, LV_OBJ_FLAG_HIDDEN, showFiles);
 }
 
 // ============================================================================
@@ -809,6 +810,7 @@ void TabletGui::dirUp() {
 }
 
 void TabletGui::showFilePreviewPlaceholder(const std::string& name) {
+    clearGcodeHighlight();
     lv_table_set_cell_value(_gcode, 0, 0, "Get");
     lv_table_set_cell_value(_gcode, 0, 1, name.c_str());
     uint32_t rows = lv_table_get_row_count(_gcode);
@@ -824,11 +826,49 @@ void TabletGui::showFilePreview(const std::vector<std::string>& lines, const std
     // Whatever was fetched for the toolpath visualizer is already the
     // entire file, over the same fast link -- show all of it (the table
     // scrolls) rather than just a short head, now that there's no
-    // separate small fetch driving this.
+    // separate small fetch driving this. Lines are numbered starting at 1
+    // to match how a text editor/gcode sender would show them.
     for (size_t i = 0; i < lines.size(); i++) {
-        lv_table_set_cell_value(_gcode, i + 1, 0, std::to_string(i).c_str());
+        lv_table_set_cell_value(_gcode, i + 1, 0, std::to_string(i + 1).c_str());
         lv_table_set_cell_value(_gcode, i + 1, 1, lines[i].c_str());
     }
+}
+
+void TabletGui::clearGcodeHighlight() {
+    if (_gcode && _gcodeErrorRow >= 0) {
+        lv_table_clear_cell_ctrl(_gcode, _gcodeErrorRow, 0, LV_TABLE_CELL_CTRL_CUSTOM_1);
+        lv_table_clear_cell_ctrl(_gcode, _gcodeErrorRow, 1, LV_TABLE_CELL_CTRL_CUSTOM_1);
+    }
+    _gcodeErrorRow = -1;
+}
+
+void TabletGui::highlightGcodeLine(int lineIndex) {
+    if (!_gcode) {
+        return;
+    }
+    clearGcodeHighlight();
+    uint32_t row = lineIndex + 1;  // row 0 is the header
+    lv_table_set_cell_ctrl(_gcode, row, 0, LV_TABLE_CELL_CTRL_CUSTOM_1);
+    lv_table_set_cell_ctrl(_gcode, row, 1, LV_TABLE_CELL_CTRL_CUSTOM_1);
+    _gcodeErrorRow = row;
+    // Also scrolls the row into view -- see lv_table_set_selected_cell()'s
+    // implementation.
+    lv_table_set_selected_cell(_gcode, row, 0);
+}
+
+void TabletGui::onGcodeCellDraw(lv_event_t* e) {
+    lv_obj_t*           obj       = lv_event_get_target_obj(e);
+    lv_draw_task_t*     draw_task = lv_event_get_draw_task(e);
+    lv_draw_dsc_base_t* base_dsc  = (lv_draw_dsc_base_t*)lv_draw_task_get_draw_dsc(draw_task);
+    if (base_dsc->part != LV_PART_ITEMS || lv_draw_task_get_type(draw_task) != LV_DRAW_TASK_TYPE_FILL) {
+        return;
+    }
+    if (!lv_table_has_cell_ctrl(obj, base_dsc->id1, base_dsc->id2, LV_TABLE_CELL_CTRL_CUSTOM_1)) {
+        return;
+    }
+    lv_draw_fill_dsc_t* fill_dsc = (lv_draw_fill_dsc_t*)base_dsc;
+    fill_dsc->color              = lv_color_hex(0xaa0000);
+    fill_dsc->opa                = LV_OPA_COVER;
 }
 
 void TabletGui::loadFile(const std::string& name) {
@@ -843,6 +883,10 @@ void TabletGui::startToolpathLoad(const std::string& path) {
     _toolpathFetchQueue.clear();
     _toolpathTopLevelPath = path;
     _toolpathFetchingPath = path;
+    // Nothing references the top-level file itself, so there's no line to
+    // highlight if it somehow fails to open.
+    _toolpathFetchingParentPath.clear();
+    _toolpathFetchingParentLine = -1;
     // "Lots" rather than a real upper bound on line count -- fileShowSome()
     // (FileCommands.cpp) stops at EOF regardless of the requested lastline.
     sendCommand("$File/ShowSome=0:1000000," + path);
@@ -855,15 +899,17 @@ void TabletGui::continueToolpathLoad() {
         _toolpathDisplayer.showToolpath(program);
         return;
     }
-    std::string next = std::move(_toolpathFetchQueue.back());
+    PendingSubFileFetch next = std::move(_toolpathFetchQueue.back());
     _toolpathFetchQueue.pop_back();
-    _toolpathFetchingPath = next;
-    sendCommand("$File/ShowSome=0:1000000," + next);
+    _toolpathFetchingPath       = next.qualifiedPath;
+    _toolpathFetchingParentPath = next.parentPath;
+    _toolpathFetchingParentLine = next.parentLine;
+    sendCommand("$File/ShowSome=0:1000000," + next.qualifiedPath);
 }
 
-void TabletGui::scanForSubFileRefs(const std::vector<std::string>& lines) {
-    for (auto& raw : lines) {
-        std::string stripped = Toolpath::stripComments(raw);
+void TabletGui::scanForSubFileRefs(const std::string& parentPath, const std::vector<std::string>& lines) {
+    for (size_t i = 0; i < lines.size(); i++) {
+        std::string stripped = Toolpath::stripComments(lines[i]);
         if (stripped.empty()) {
             continue;
         }
@@ -874,11 +920,17 @@ void TabletGui::scanForSubFileRefs(const std::vector<std::string>& lines) {
         if (_toolpathFileCache.count(ref->qualifiedPath) || _toolpathFetchingPath == ref->qualifiedPath) {
             continue;  // already fetched, or already the one in flight
         }
-        if (std::find(_toolpathFetchQueue.begin(), _toolpathFetchQueue.end(), ref->qualifiedPath) !=
-            _toolpathFetchQueue.end()) {
-            continue;  // already queued
+        bool alreadyQueued = false;
+        for (auto& pending : _toolpathFetchQueue) {
+            if (pending.qualifiedPath == ref->qualifiedPath) {
+                alreadyQueued = true;
+                break;
+            }
         }
-        _toolpathFetchQueue.push_back(ref->qualifiedPath);
+        if (alreadyQueued) {
+            continue;
+        }
+        _toolpathFetchQueue.push_back({ ref->qualifiedPath, parentPath, static_cast<int>(i) });
     }
 }
 
@@ -934,17 +986,34 @@ void TabletGui::onFilesList(const std::vector<FileInfo>& files) {
     }
 }
 
-void TabletGui::onFileLines(int firstLine, const std::vector<std::string>& lines, const std::string& path) {
+void TabletGui::onFileLines(int firstLine, const std::vector<std::string>& lines, const std::string& path,
+                             const std::string& error) {
     // Every $File/ShowSome= response goes through here -- there's no
     // other source of onFileLines() calls now that the gcode-preview
     // table is filled from the same whole-file fetch the toolpath
     // visualizer uses (see loadFile()/startToolpathLoad()).
+    if (!error.empty()) {
+        add_message("Cannot load " + _toolpathFetchingPath + ": " + error);
+        // Only the top-level file's lines are ever shown in the
+        // gcode-preview table, so a failed reference can only be
+        // highlighted there if it came from that file -- a failure a
+        // couple of $sd/run= levels deep has no visible line to point at.
+        if (_toolpathFetchingParentPath == _toolpathTopLevelPath) {
+            highlightGcodeLine(_toolpathFetchingParentLine);
+        }
+        // Can't assemble a complete program with a piece missing --
+        // abandon the rest of the queued fetches rather than leaving a
+        // half-finished, misleading toolpath on screen.
+        _toolpathFetchQueue.clear();
+        _toolpathFetchingPath.clear();
+        return;
+    }
     bool isTopLevel = _toolpathFetchingPath == _toolpathTopLevelPath;
     _toolpathFileCache[_toolpathFetchingPath] = lines;
     if (isTopLevel) {
         showFilePreview(lines, path);
     }
-    scanForSubFileRefs(lines);
+    scanForSubFileRefs(_toolpathFetchingPath, lines);
     _toolpathFetchingPath.clear();
     continueToolpathLoad();
 }
@@ -1302,20 +1371,27 @@ void TabletGui::build(lv_obj_t* screen) {
     int                  message_h   = remaining_h / 2;
     int                  toolpath_y  = message_y + message_h;
     int                  toolpath_h  = remaining_h - message_h;
-    _messages = make_message_box(_jog_overlay, "Messages", 0, message_y, WIDTH, message_h, _f18);
+    _messages       = make_message_box(_jog_overlay, "Messages", 0, message_y, WIDTH, message_h, _f18);
+    _messagesFullH  = message_h;
+    // A few lines' worth of the messages font, plus its top/bottom
+    // padding and top/bottom border, rounded up a bit for breathing room.
+    _messagesCollapsedH = lv_font_get_line_height(_f18) * 3 + 16;
     _toolpathDisplayer.build(_jog_overlay, 0, toolpath_y, WIDTH, toolpath_h);
 
     // ---- Files / GCode preview (files_overlay) ----
-    // A child of _jog_overlay, sized to exactly the messages pane's
-    // rectangle (same position/size as _messages, just above) -- see the
-    // comment on _files_overlay in TabletGui.h.
-    _files_overlay = make_area(_jog_overlay, 0, message_y, WIDTH, message_h, _theme.files_bg);
+    // A child of _jog_overlay, occupying the messages pane's rectangle
+    // below the collapsed _messages strip (see show_overlay() and the
+    // comment on _files_overlay in TabletGui.h) -- not the whole
+    // rectangle, so the last few messages stay visible above it.
+    int files_overlay_y = message_y + _messagesCollapsedH;
+    int files_overlay_h = message_h - _messagesCollapsedH;
+    _files_overlay       = make_area(_jog_overlay, 0, files_overlay_y, WIDTH, files_overlay_h, _theme.files_bg);
 
     static constexpr int gcode_x = WIDTH / 2;
     static constexpr int gcode_w = WIDTH - gcode_x;
 
     _filestable = lv_table_create(_files_overlay);
-    lv_obj_set_size(_filestable, WIDTH / 2, message_h);
+    lv_obj_set_size(_filestable, WIDTH / 2, files_overlay_h);
     lv_table_set_column_width(_filestable, 0, 42);
     lv_table_set_column_width(_filestable, 1, 230);
     lv_table_set_column_width(_filestable, 2, 130);
@@ -1334,7 +1410,7 @@ void TabletGui::build(lv_obj_t* screen) {
 
     _gcode = lv_table_create(_files_overlay);
     lv_obj_set_pos(_gcode, gcode_x, 0);
-    lv_obj_set_size(_gcode, gcode_w, message_h);
+    lv_obj_set_size(_gcode, gcode_w, files_overlay_h);
     lv_table_set_column_count(_gcode, 2);
     lv_table_set_column_width(_gcode, 0, 80);
     lv_table_set_column_width(_gcode, 1, gcode_w - 80);
@@ -1348,6 +1424,10 @@ void TabletGui::build(lv_obj_t* screen) {
     lv_obj_set_style_text_color(_gcode, _theme.fg, LV_PART_ITEMS);
     lv_table_set_cell_value(_gcode, 0, 0, "GCode");
     lv_table_set_cell_value(_gcode, 0, 1, "Preview");
+    // Lets onGcodeCellDraw() paint a failed sub-file reference's line red
+    // -- see highlightGcodeLine().
+    lv_obj_add_flag(_gcode, LV_OBJ_FLAG_SEND_DRAW_TASK_EVENTS);
+    lv_obj_add_event_cb(_gcode, &TabletGui::onGcodeCellDraw, LV_EVENT_DRAW_TASK_ADDED, this);
 
     show_overlay("jog");
 
