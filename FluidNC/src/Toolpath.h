@@ -1,24 +1,29 @@
 // Copyright (c) 2026 Mitch Bradley
 // Use of this source code is governed by a GPLv3 license that can be found in the LICENSE file.
 
-// A minimal G-code motion interpreter, ported from ESP3D-WEBUI's tablet
-// app (tablet/src/tablet/toolpath.js + simple-interpreter.js +
+// A G-code motion interpreter, ported from ESP3D-WEBUI's tablet app
+// (tablet/src/tablet/toolpath.js + simple-interpreter.js +
 // simple-parser.js, in turn adapted from cncjs/gcode-toolpath and
 // cncjs/gcode-interpreter/gcode-parser). It tracks just enough modal
 // state (motion mode, plane, units, distance mode, G92 offset) to turn
 // G0/G1/G2/G3 lines into line and arc segments for a toolpath preview --
 // see ToolpathDisplayer (esp32/esp32p4/tablet/ToolpathDisplayer.h) for
-// what actually draws them.
+// what actually draws them. #<param> expressions (ToolpathExpression.h)
+// and O-word flow control (ToolpathFlowControl.h) are fully supported,
+// each with its own isolated state per Toolpath instance -- see
+// ToolpathExpression.h's header comment for why this doesn't reuse
+// FluidNC's real Expression.cpp/Parameters.cpp.
 //
-// Deliberately NOT ported (yet): O-word flow control, #<param> expression
-// evaluation, and $sd/run=/$localfs/run= sub-file inclusion (flowcontrol.js/
-// expression.js/parameters.js/subfile.js in the source project). A line
-// this can't make sense of (starts with '$', or hits a '#' mid-line) is
-// just skipped rather than evaluated -- the overwhelming majority of
-// sliced/post-processed files never use those features, and a file that
-// does will simply preview with those lines' motion omitted rather than
-// computed incorrectly.
+// $sd/run=/$localfs/run= sub-file inclusion is handled one level up, by
+// pre-expanding the whole program into a flat ToolpathProgramLine list
+// (see loadProgram()) before this ever sees it -- there's no streaming
+// file source here, matching simple-interpreter.js's own design (the
+// whole program is already an in-memory array by the time the
+// interpreter runs).
 #pragma once
+
+#include "ToolpathExpression.h"
+#include "ToolpathFlowControl.h"
 
 #include <functional>
 #include <map>
@@ -51,16 +56,45 @@ public:
     virtual ~ToolpathCallback() = default;
 };
 
+// One entry of an expanded program -- either a real line of G-code text,
+// or a job-scope marker bracketing a $sd/run=/$localfs/run= call's
+// spliced-in content (see subfile.js's PUSH_JOB_SCOPE/POP_JOB_SCOPE).
+// Building this flat list (recursively expanding every sub-file
+// reference up front, fetching each referenced file's entire content
+// into memory) is the caller's job -- see TabletGui's toolpath-loading
+// code, which does the actual $File/ShowSome= fetching.
+struct ToolpathProgramLine {
+    enum class Kind { Text, PushJobScope, PopJobScope };
+    Kind        kind = Kind::Text;
+    std::string text;  // valid when kind == Text
+
+    static ToolpathProgramLine line(std::string t) { return { Kind::Text, std::move(t) }; }
+    static ToolpathProgramLine pushJobScope() { return { Kind::PushJobScope, {} }; }
+    static ToolpathProgramLine popJobScope() { return { Kind::PopJobScope, {} }; }
+};
+
 class Toolpath {
 public:
     explicit Toolpath(ToolpathCallback& callback) : _callback(callback) {}
 
-    // Runs the whole program through the interpreter, calling back via
-    // addLine()/addArcCurve() for each motion segment in line order.
-    // Matches simple-interpreter.js's loadFromLinesSync() minus the
-    // PUSH_JOB_SCOPE/POP_JOB_SCOPE sub-file markers (no sub-file support
-    // yet -- see the file header comment).
+    // Convenience for a program with no $.../run= references -- wraps
+    // each string as a plain text line and calls loadProgram().
     void loadFromLines(const std::vector<std::string>& lines);
+
+    // Runs a (possibly sub-file-expanded) program through the
+    // interpreter, calling back via addLine()/addArcCurve() for each
+    // motion segment in line order. Matches simple-interpreter.js's
+    // loadFromLinesSync().
+    void loadProgram(const std::vector<ToolpathProgramLine>& program);
+
+    // stripComments() (parentheses, ';' to end of line, all whitespace --
+    // matches simple-parser.js's stripComments()) is exposed because
+    // sub-file-reference scanning (matching a stripped, NOT upper-cased
+    // line against $SD/RUN=/$LOCALFS/RUN=, case-insensitively on the
+    // command but preserving the file name's original case) needs the
+    // exact same normalization this interpreter itself applies before
+    // upper-casing.
+    static std::string stripComments(const std::string& rawLine);
 
 private:
     // One G/M/T/letter-value word, e.g. {'G', 1} for "G1" or {'X', 12.5}
@@ -71,15 +105,19 @@ private:
     };
     using Args = std::map<char, double>;
 
-    static std::vector<Word>              parseLine(const std::string& line);
-    static std::vector<std::vector<Word>> partitionWordsByGroup(const std::vector<Word>& words);
-    void                                  interpret(const std::vector<Word>& words);
+    void                                   runLine(const std::string& rawLine, size_t lineIndex, size_t& next);
+    std::vector<Word>                      tokenizeWords(const std::string& upperLine);
+    static std::vector<std::vector<Word>>  partitionWordsByGroup(const std::vector<Word>& words);
+    void                                   interpret(const std::vector<Word>& words);
 
     // ---- Modal/position state (toolpath.js's `position`/`modal`/`g92offset`) ----
     ToolpathPoint _position;
     ToolpathPoint _g92offset;
     ToolpathModal _modal;
     std::string   _motionMode = "G0";  // simple-interpreter.js's Interpreter.motionMode
+
+    ToolpathParamEngine _params;
+    ToolpathFlowControl _flow;
 
     bool isMetricUnits() const { return _modal.units == "G21"; }
     bool isRelativeDistance() const { return _modal.distance == "G91"; }

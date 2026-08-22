@@ -35,11 +35,9 @@ namespace {
     }
 }
 
-std::vector<Toolpath::Word> Toolpath::parseLine(const std::string& rawLine) {
-    std::vector<Word> words;
-
-    // stripComments(): remove (...), remove ;... to end of line, remove
-    // all remaining whitespace (gcode words need no separating spaces).
+std::string Toolpath::stripComments(const std::string& rawLine) {
+    // Removes (...), removes ;... to end of line, removes all remaining
+    // whitespace (gcode words need no separating spaces).
     std::string line;
     bool        inParen = false;
     for (char c : rawLine) {
@@ -62,46 +60,29 @@ std::vector<Toolpath::Word> Toolpath::parseLine(const std::string& rawLine) {
         }
         line += c;
     }
-    if (line.empty() || line[0] == '$') {
-        return words;
-    }
-    for (char& c : line) {
-        c = (char)std::toupper((unsigned char)c);
-    }
-    if (line[0] == 'O') {
-        // O-word flow control -- not supported yet (see Toolpath.h).
-        return words;
-    }
+    return line;
+}
 
-    bool   haveLn = false;
-    bool   haveCs = false;
-    size_t pos    = 0;
+std::vector<Toolpath::Word> Toolpath::tokenizeWords(const std::string& line) {
+    std::vector<Word> words;
+    bool              haveLn = false;
+    bool              haveCs = false;
+    size_t            pos    = 0;
     while (pos < line.size()) {
         char letter = line[pos++];
         if (letter == '#') {
-            // Expression assignment -- not supported; without an
-            // expression evaluator there's no reliable way to know how
-            // much of the line it consumes, so abandon the rest of the
-            // line rather than risk misaligned re-tokenization.
-            break;
+            // Parses (and, once this line's other words have all been
+            // tokenized, applies -- see performAssignments()) a "#REF=value"
+            // assignment, or just consumes a bare reference used as a value
+            // elsewhere on the line. Return value intentionally ignored,
+            // matching simple-parser.js's "const status = assign_param(s);".
+            _params.assignParam(line, pos);
+            continue;
         }
-        size_t start = pos;
-        if (pos < line.size() && (line[pos] == '-' || line[pos] == '+')) {
-            pos++;
+        double value = _params.readNumber(line, pos, false);
+        if (std::isnan(value)) {
+            continue;  // "Bad number" -- skip just this word, matching simple-parser.js.
         }
-        while (pos < line.size() && std::isdigit((unsigned char)line[pos])) {
-            pos++;
-        }
-        if (pos < line.size() && line[pos] == '.') {
-            pos++;
-            while (pos < line.size() && std::isdigit((unsigned char)line[pos])) {
-                pos++;
-            }
-        }
-        if (pos == start) {
-            continue;  // letter with no following number -- skip just the letter
-        }
-        double value = std::atof(line.substr(start, pos - start).c_str());
 
         if (letter == 'N' && !haveLn) {
             haveLn = true;  // line number -- not part of the motion words
@@ -114,6 +95,45 @@ std::vector<Toolpath::Word> Toolpath::parseLine(const std::string& rawLine) {
         words.push_back({ letter, value });
     }
     return words;
+}
+
+void Toolpath::runLine(const std::string& rawLine, size_t lineIndex, size_t& next) {
+    std::string stripped = stripComments(rawLine);
+    if (stripped.empty() || stripped[0] == '$') {
+        return;  // next stays lineIndex + 1, set by the caller
+    }
+    std::string upper = stripped;
+    for (char& c : upper) {
+        c = (char)std::toupper((unsigned char)c);
+    }
+
+    if (upper[0] == 'O') {
+        // O-word flow control line: the whole line is O<label>KEYWORD[expr],
+        // nothing else -- see GCode.cpp's O-word dispatch. The label is
+        // always a plain literal (never a #-param or [expression]), matching
+        // GCode.cpp's grammar. Runs even while _flow.isSkipping() -- flow
+        // control keywords (notably ENDIF/ENDWHILE) are exactly what pops
+        // back out of a skipped block, so they can't be skipped themselves.
+        size_t pos    = 1;
+        double oLabel = _params.readFloat(upper, pos);
+        if (!std::isnan(oLabel)) {
+            next = _flow.dispatch(oLabel, upper, pos, lineIndex, _params);
+        }
+        return;
+    }
+
+    if (_flow.isSkipping()) {
+        return;
+    }
+
+    auto words = tokenizeWords(upper);
+    if (!words.empty()) {
+        interpret(words);
+    }
+    // Deferred until the whole line's words are tokenized, so a value read
+    // earlier in the line still sees the pre-assignment value (e.g.
+    // "#100=#100+1" reads the OLD #100 on the right-hand side).
+    _params.performAssignments();
 }
 
 std::vector<std::vector<Toolpath::Word>> Toolpath::partitionWordsByGroup(const std::vector<Word>& words) {
@@ -190,11 +210,49 @@ void Toolpath::interpret(const std::vector<Word>& words) {
 }
 
 void Toolpath::loadFromLines(const std::vector<std::string>& lines) {
-    for (auto& raw : lines) {
-        auto words = parseLine(raw);
-        if (!words.empty()) {
-            interpret(words);
+    std::vector<ToolpathProgramLine> program;
+    program.reserve(lines.size());
+    for (auto& l : lines) {
+        program.push_back(ToolpathProgramLine::line(l));
+    }
+    loadProgram(program);
+}
+
+void Toolpath::loadProgram(const std::vector<ToolpathProgramLine>& program) {
+    _params.reset();
+    _flow.reset();
+    _position   = {};
+    _g92offset  = {};
+    _modal      = ToolpathModal {};
+    _motionMode = "G0";
+
+    // Depth of the flow-control stack at each PUSH_JOB_SCOPE, so a
+    // POP_JOB_SCOPE can force-close anything a sub-file left open at EOF
+    // without touching the caller's own frames -- matches simple-
+    // interpreter.js's flowDepthAtPush/flowcontrol_trim() usage.
+    std::vector<size_t> flowDepthAtPush;
+
+    size_t i = 0;
+    while (i < program.size()) {
+        const auto& entry = program[i];
+        if (entry.kind == ToolpathProgramLine::Kind::PushJobScope) {
+            flowDepthAtPush.push_back(_flow.depth());
+            _params.pushJobScope();
+            i++;
+            continue;
         }
+        if (entry.kind == ToolpathProgramLine::Kind::PopJobScope) {
+            if (!flowDepthAtPush.empty()) {
+                _flow.trim(flowDepthAtPush.back());
+                flowDepthAtPush.pop_back();
+            }
+            _params.popJobScope();
+            i++;
+            continue;
+        }
+        size_t next = i + 1;
+        runLine(entry.text, i, next);
+        i = next;
     }
 }
 
@@ -231,6 +289,10 @@ double Toolpath::translateR(const Args& args) const {
 
 void Toolpath::setPosition(const ToolpathPoint& p) {
     _position = p;
+    // Publishes for #<_x>/#<_y>/#<_z> (work position) and #<_abs_x>/
+    // #<_abs_y>/#<_abs_z> (absolute/plotted position) -- matches
+    // toolpath.js's setPosition() calling set_current_position().
+    _params.setCurrentPosition(_position.x, _position.y, _position.z, _g92offset.x, _g92offset.y, _g92offset.z);
 }
 
 void Toolpath::setModal(std::string ToolpathModal::* field, const std::string& value) {
@@ -330,6 +392,15 @@ void Toolpath::handleProbe(const Args& args, const std::string& motion) {
     // pretends the probe stops halfway to the programmed target.
     offsetAddLine(v1, half);
     setPosition(half);
+
+    // #5061-#5069: last probe position, one param per axis (see
+    // FluidNC/src/Parameters.cpp's axis_from_id(id, 5061)). #5070:
+    // probe_succeeded -- pretend every probe move finds contact, matching
+    // toolpath.js's probeMove().
+    _params.setNumberedParam(5061, half.x);
+    _params.setNumberedParam(5062, half.y);
+    _params.setNumberedParam(5063, half.z);
+    _params.setNumberedParam(5070, 1);
 }
 
 void Toolpath::handleG92(const Args& args) {

@@ -186,6 +186,16 @@ void ToolpathDisplayer::render() {
     lv_canvas_finish_layer(_canvas, &layer);
 }
 
+void ToolpathDisplayer::showToolpath(const std::vector<ToolpathProgramLine>& program) {
+    _segments.clear();
+    _sawCut = false;
+
+    Toolpath tp(*this);
+    tp.loadProgram(program);
+
+    render();
+}
+
 void ToolpathDisplayer::showToolpath(const std::vector<std::string>& gcodeLines) {
     _segments.clear();
     _sawCut = false;

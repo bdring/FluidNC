@@ -20,9 +20,10 @@
 //   have plumbed to the LCD yet). View cycling is just oblique <-> top,
 //   not the JS original's 4-state (with/without bounds) cycle.
 //
-// Flow control (O-words), #<param> expressions, and $sd/run= sub-file
-// inclusion aren't understood by Toolpath (see Toolpath.h) -- a file
-// using those features previews with those lines' motion simply omitted.
+// $sd/run=/$localfs/run= sub-file expansion happens one level up, in
+// TabletGui (see its toolpath-loading code) -- showToolpath() below
+// takes an already-expanded ToolpathProgramLine list, not raw text, so
+// this class doesn't need to know anything about fetching.
 
 #include "Toolpath.h"
 
@@ -38,8 +39,11 @@ public:
     // lifetime (only its content changes on later showToolpath() calls).
     void build(lv_obj_t* parent, int x, int y, int w, int h);
 
-    // Parses `gcodeLines` (as returned by e.g. $File/ShowSome=0:<lots>,path)
-    // and redraws the canvas with its toolpath.
+    // Interprets `program` (already sub-file-expanded -- see
+    // ToolpathProgram.h) and redraws the canvas with its toolpath.
+    void showToolpath(const std::vector<ToolpathProgramLine>& program);
+
+    // Convenience for a program with no $.../run= references.
     void showToolpath(const std::vector<std::string>& gcodeLines);
 
     // Blanks the canvas (e.g. when no file is loaded).

@@ -139,15 +139,125 @@ namespace {
         EXPECT_NEAR(cb.lines[0].end.x, 10, kEps);
     }
 
-    TEST(Toolpath, ExpressionLineIsSkippedNotMisparsed) {
+    TEST(Toolpath, NamedParamAssignmentDoesNotEmitAMove) {
         RecordingCallback cb;
         Toolpath          tp(cb);
-        // No expression evaluator (see Toolpath.h) -- the whole line is
-        // abandoned once '#' is seen, rather than emitting a bogus move.
         tp.loadFromLines({ "#<myvar>=10", "G1 X10 Y0" });
 
         ASSERT_EQ(cb.lines.size(), 1u);
         EXPECT_NEAR(cb.lines[0].end.x, 10, kEps);
+    }
+
+    TEST(Toolpath, NamedParamAssignmentIsReadBackByLaterLine) {
+        RecordingCallback cb;
+        Toolpath          tp(cb);
+        tp.loadFromLines({ "#<myvar>=15", "G1 X#<myvar> Y0" });
+
+        ASSERT_EQ(cb.lines.size(), 1u);
+        EXPECT_NEAR(cb.lines[0].end.x, 15, kEps);
+    }
+
+    TEST(Toolpath, AssignmentIsDeferredUntilAfterTheWholeLineParses) {
+        RecordingCallback cb;
+        Toolpath          tp(cb);
+        // The right-hand side must see the OLD value of #<n>, not one
+        // already updated earlier on the same line.
+        tp.loadFromLines({ "#<n>=5", "#<n>=[#<n>+1]", "G1 X#<n> Y0" });
+
+        ASSERT_EQ(cb.lines.size(), 1u);
+        EXPECT_NEAR(cb.lines[0].end.x, 6, kEps);
+    }
+
+    TEST(Toolpath, NumberedParamAssignmentAndArithmeticExpression) {
+        RecordingCallback cb;
+        Toolpath          tp(cb);
+        tp.loadFromLines({ "#100=3", "G1 X[#100*2+1] Y0" });
+
+        ASSERT_EQ(cb.lines.size(), 1u);
+        EXPECT_NEAR(cb.lines[0].end.x, 7, kEps);
+    }
+
+    TEST(Toolpath, ExpressionWithUnaryFunctionAndPrecedence) {
+        RecordingCallback cb;
+        Toolpath          tp(cb);
+        tp.loadFromLines({ "G1 X[2+3*4] Y[SQRT[16]]" });
+
+        ASSERT_EQ(cb.lines.size(), 1u);
+        EXPECT_NEAR(cb.lines[0].end.x, 14, kEps);  // precedence: 3*4 before +2
+        EXPECT_NEAR(cb.lines[0].end.y, 4, kEps);
+    }
+
+    TEST(Toolpath, IfElseFlowControlSelectsBranch) {
+        RecordingCallback cb;
+        Toolpath          tp(cb);
+        tp.loadFromLines({
+            "#<n>=1",
+            "O100 IF [#<n> EQ 1]",
+            "G1 X1 Y0",
+            "O100 ELSE",
+            "G1 X2 Y0",
+            "O100 ENDIF",
+        });
+
+        ASSERT_EQ(cb.lines.size(), 1u);
+        EXPECT_NEAR(cb.lines[0].end.x, 1, kEps);
+    }
+
+    TEST(Toolpath, WhileLoopRepeatsBody) {
+        RecordingCallback cb;
+        Toolpath          tp(cb);
+        tp.loadFromLines({
+            "#<i>=0",
+            "O200 WHILE [#<i> LT 3]",
+            "G1 X[#<i>] Y0",
+            "#<i>=[#<i>+1]",
+            "O200 ENDWHILE",
+        });
+
+        ASSERT_EQ(cb.lines.size(), 3u);
+        EXPECT_NEAR(cb.lines[0].end.x, 0, kEps);
+        EXPECT_NEAR(cb.lines[1].end.x, 1, kEps);
+        EXPECT_NEAR(cb.lines[2].end.x, 2, kEps);
+    }
+
+    TEST(Toolpath, RepeatLoopRunsFixedCount) {
+        RecordingCallback cb;
+        Toolpath          tp(cb);
+        tp.loadFromLines({
+            "O300 REPEAT [3]",
+            "G0 X1 Y0",
+            "O300 ENDREPEAT",
+        });
+
+        ASSERT_EQ(cb.lines.size(), 3u);
+    }
+
+    TEST(Toolpath, SystemParamReflectsCurrentPosition) {
+        RecordingCallback cb;
+        Toolpath          tp(cb);
+        tp.loadFromLines({ "G1 X10 Y20", "G1 X[#<_x>+1] Y[#<_y>+1]" });
+
+        ASSERT_EQ(cb.lines.size(), 2u);
+        EXPECT_NEAR(cb.lines[1].end.x, 11, kEps);
+        EXPECT_NEAR(cb.lines[1].end.y, 21, kEps);
+    }
+
+    TEST(Toolpath, ProgramWithPushPopJobScopeIsolatesLocalParams) {
+        RecordingCallback cb;
+        Toolpath          tp(cb);
+        // Two "files" both using #<row> as a private scratch variable --
+        // the inner scope's assignment must not leak back to the outer one.
+        std::vector<ToolpathProgramLine> program = {
+            ToolpathProgramLine::line("#<row>=1"),
+            ToolpathProgramLine::pushJobScope(),
+            ToolpathProgramLine::line("#<row>=99"),
+            ToolpathProgramLine::popJobScope(),
+            ToolpathProgramLine::line("G1 X#<row> Y0"),
+        };
+        tp.loadProgram(program);
+
+        ASSERT_EQ(cb.lines.size(), 1u);
+        EXPECT_NEAR(cb.lines[0].end.x, 1, kEps);
     }
 
     TEST(Toolpath, G0RapidColorHintViaModalMotion) {

@@ -23,11 +23,13 @@
 #include "GrblParser.h"
 #include "FluidNCJsonParser.h"
 #include "ToolpathDisplayer.h"
+#include "ToolpathProgram.h"
 
 #include <lvgl.h>
 
 #include <array>
 #include <deque>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -62,20 +64,32 @@ private:
     FluidNCJsonParser   _json { *this };
     ToolpathDisplayer   _toolpathDisplayer;
 
-    // Set right before sending the whole-file $File/ShowSome= request
-    // that feeds the toolpath visualizer, and cleared when that
-    // response's onFileLines() call arrives -- distinguishes it from the
-    // small (~10-line) preview-table fetch that also goes through
-    // onFileLines(). Only safe because requestToolpathVisualization() is
-    // chained from onFileLines() (see loadFile()) rather than fired
-    // alongside requestFilePreview() up front: both sendCommand() calls
-    // return immediately (queued locally), well before either's response
-    // actually comes back over the wire, so setting this flag right after
-    // sending would make it true by the time *either* response arrived --
-    // sending the second request only once the first's response is in
-    // hand guarantees at most one $File/ShowSome is ever outstanding.
-    bool _fetchingWholeFileForVisualizer = false;
-    void requestToolpathVisualization(const std::string& path);
+    // ---- Toolpath visualizer / gcode-preview loading ----
+    // Recursively fetches the loaded file's entire content, plus the
+    // entire content of every file it $sd/run=/$localfs/run=-references
+    // (recursively), each ONE AT A TIME (see _toolpathFetchingPath),
+    // fully into memory (see ToolpathProgram.h's header comment). The
+    // top-level file's content also drives the gcode-preview table (see
+    // showFilePreview()) -- there's no separate small preview fetch
+    // anymore, since fetching the whole file for the visualizer already
+    // gets the preview table everything it needs, over the same fast
+    // link. Once nothing is left to fetch, expandProgram() splices
+    // everything together and the result goes to _toolpathDisplayer.
+    //
+    // Only one $File/ShowSome= request is ever outstanding: sendCommand()
+    // returns immediately (queued locally) well before a request's
+    // response actually comes back over the wire, so firing a second one
+    // before the first's response arrives would make it impossible to
+    // tell which response belongs to which -- see startToolpathLoad()'s
+    // comment for the actual sequencing.
+    std::map<std::string, std::vector<std::string>> _toolpathFileCache;
+    std::vector<std::string>                         _toolpathFetchQueue;    // qualified paths still needing a fetch
+    std::string                                       _toolpathTopLevelPath;  // key into _toolpathFileCache for the loaded file itself
+    std::string                                       _toolpathFetchingPath;  // path currently in flight; empty = idle
+
+    void startToolpathLoad(const std::string& path);
+    void continueToolpathLoad();
+    void scanForSubFileRefs(const std::vector<std::string>& lines);
 
     // ---- GrblParserCallback ----
     void update_state(const GrblState& state) override;
@@ -270,7 +284,11 @@ private:
     void requestFileList();
     void dirDown(const std::string& name);
     void dirUp();
-    void requestFilePreview(const std::string& name, int firstline);
+    // Puts up a "Get <name>" header and clears any previously-shown
+    // preview rows while the fetch is in flight; showFilePreview() fills
+    // in the real content once it arrives (see onFileLines()).
+    void showFilePreviewPlaceholder(const std::string& name);
+    void showFilePreview(const std::vector<std::string>& lines, const std::string& path);
     void loadFile(const std::string& name);
     void setRunControls();
     static void onFilesTableChanged(lv_event_t* e);

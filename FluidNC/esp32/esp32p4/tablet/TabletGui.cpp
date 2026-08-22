@@ -3,6 +3,7 @@
 
 #include "Machine/MachineConfig.h"  // config
 
+#include <algorithm>
 #include <cstdio>
 #include <cstring>
 #include <esp_timer.h>
@@ -803,7 +804,7 @@ void TabletGui::dirUp() {
     requestFileList();
 }
 
-void TabletGui::requestFilePreview(const std::string& name, int firstline) {
+void TabletGui::showFilePreviewPlaceholder(const std::string& name) {
     lv_table_set_cell_value(_gcode, 0, 0, "Get");
     lv_table_set_cell_value(_gcode, 0, 1, name.c_str());
     uint32_t rows = lv_table_get_row_count(_gcode);
@@ -811,25 +812,70 @@ void TabletGui::requestFilePreview(const std::string& name, int firstline) {
         lv_table_set_cell_value(_gcode, i, 0, "");
         lv_table_set_cell_value(_gcode, i, 1, "");
     }
-    static constexpr int nlines   = 10;
-    int                  lastline = firstline + nlines;
-    sendCommand("$File/ShowSome=" + std::to_string(firstline) + ":" + std::to_string(lastline) + "," + name);
+}
+
+void TabletGui::showFilePreview(const std::vector<std::string>& lines, const std::string& path) {
+    lv_table_set_cell_value(_gcode, 0, 0, "GCode");
+    lv_table_set_cell_value(_gcode, 0, 1, path.empty() ? "Preview" : ("from " + path).c_str());
+    // Whatever was fetched for the toolpath visualizer is already the
+    // entire file, over the same fast link -- show all of it (the table
+    // scrolls) rather than just a short head, now that there's no
+    // separate small fetch driving this.
+    for (size_t i = 0; i < lines.size(); i++) {
+        lv_table_set_cell_value(_gcode, i + 1, 0, std::to_string(i).c_str());
+        lv_table_set_cell_value(_gcode, i + 1, 1, lines[i].c_str());
+    }
 }
 
 void TabletGui::loadFile(const std::string& name) {
     _loadedFile = joinPath(_dirName, name);
-    // Fetches the small (~10 line) preview first; requestToolpathVisualization()
-    // is chained from onFileLines() once that response comes back -- see its
-    // comment for why these can't both be in flight at once.
-    requestFilePreview(_loadedFile, 0);
+    showFilePreviewPlaceholder(_loadedFile);
+    startToolpathLoad(_loadedFile);
     setRunControls();
 }
 
-void TabletGui::requestToolpathVisualization(const std::string& path) {
-    _fetchingWholeFileForVisualizer = true;
+void TabletGui::startToolpathLoad(const std::string& path) {
+    _toolpathFileCache.clear();
+    _toolpathFetchQueue.clear();
+    _toolpathTopLevelPath = path;
+    _toolpathFetchingPath = path;
     // "Lots" rather than a real upper bound on line count -- fileShowSome()
     // (FileCommands.cpp) stops at EOF regardless of the requested lastline.
     sendCommand("$File/ShowSome=0:1000000," + path);
+}
+
+void TabletGui::continueToolpathLoad() {
+    if (_toolpathFetchQueue.empty()) {
+        // Nothing left to fetch -- splice everything together and draw it.
+        auto program = expandProgram(_toolpathFileCache[_toolpathTopLevelPath], _toolpathFileCache);
+        _toolpathDisplayer.showToolpath(program);
+        return;
+    }
+    std::string next = std::move(_toolpathFetchQueue.back());
+    _toolpathFetchQueue.pop_back();
+    _toolpathFetchingPath = next;
+    sendCommand("$File/ShowSome=0:1000000," + next);
+}
+
+void TabletGui::scanForSubFileRefs(const std::vector<std::string>& lines) {
+    for (auto& raw : lines) {
+        std::string stripped = Toolpath::stripComments(raw);
+        if (stripped.empty()) {
+            continue;
+        }
+        auto ref = matchSubFileRun(stripped);
+        if (!ref) {
+            continue;
+        }
+        if (_toolpathFileCache.count(ref->qualifiedPath) || _toolpathFetchingPath == ref->qualifiedPath) {
+            continue;  // already fetched, or already the one in flight
+        }
+        if (std::find(_toolpathFetchQueue.begin(), _toolpathFetchQueue.end(), ref->qualifiedPath) !=
+            _toolpathFetchQueue.end()) {
+            continue;  // already queued
+        }
+        _toolpathFetchQueue.push_back(ref->qualifiedPath);
+    }
 }
 
 void TabletGui::setRunControls() {
@@ -885,25 +931,18 @@ void TabletGui::onFilesList(const std::vector<FileInfo>& files) {
 }
 
 void TabletGui::onFileLines(int firstLine, const std::vector<std::string>& lines, const std::string& path) {
-    if (_fetchingWholeFileForVisualizer) {
-        _fetchingWholeFileForVisualizer = false;
-        _toolpathDisplayer.showToolpath(lines);
-        return;
+    // Every $File/ShowSome= response goes through here -- there's no
+    // other source of onFileLines() calls now that the gcode-preview
+    // table is filled from the same whole-file fetch the toolpath
+    // visualizer uses (see loadFile()/startToolpathLoad()).
+    bool isTopLevel = _toolpathFetchingPath == _toolpathTopLevelPath;
+    _toolpathFileCache[_toolpathFetchingPath] = lines;
+    if (isTopLevel) {
+        showFilePreview(lines, path);
     }
-    lv_table_set_cell_value(_gcode, 0, 0, "GCode");
-    lv_table_set_cell_value(_gcode, 0, 1, path.empty() ? "Preview" : ("from " + path).c_str());
-    for (size_t i = 0; i < lines.size(); i++) {
-        lv_table_set_cell_value(_gcode, i + 1, 0, std::to_string(i + firstLine).c_str());
-        lv_table_set_cell_value(_gcode, i + 1, 1, lines[i].c_str());
-    }
-    // Now that the small preview's response is in hand -- guaranteeing no
-    // other $File/ShowSome request is still outstanding -- fetch the
-    // whole file for the toolpath visualizer. See requestToolpathVisualization()'s
-    // and _fetchingWholeFileForVisualizer's comments for why these can't
-    // both be in flight at once.
-    if (!path.empty()) {
-        requestToolpathVisualization(path);
-    }
+    scanForSubFileRefs(lines);
+    _toolpathFetchingPath.clear();
+    continueToolpathLoad();
 }
 
 // ============================================================================
