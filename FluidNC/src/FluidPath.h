@@ -11,7 +11,14 @@ struct Volume {
     const char* name;
     std::string prefix;
 };
-extern Volume SD;
+// Named SDVolume, not SD -- a plain global variable named "SD" collides at
+// link time with Arduino's own global "SD" (fs::SDFS, from the SD library),
+// since Itanium mangling doesn't encode type for globals, only the name.
+// On boards where LDF pulls that library in, the two "SD" symbols get
+// silently merged (especially with -z muldefs, used elsewhere for a
+// dirent/libstdc++ reason) and each side ends up reading/writing the
+// other's memory as if it were its own type.
+extern Volume SDVolume;
 extern Volume LocalFS;
 
 // Helper class to manage SD card mount/unmount lifecycle

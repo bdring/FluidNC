@@ -13,7 +13,7 @@
 #include <freertos/semphr.h>
 #include "Arduino.h"
 
-Volume SD { "sd" };
+Volume SDVolume { "sd" };
 Volume LocalFS { "localfs" };
 
 static SemaphoreHandle_t sd_mount_lock = nullptr;
@@ -85,8 +85,8 @@ const std::string FluidPath::canonPath(std::string_view filename, const Volume& 
             ret += tail;
             return ret;
         }
-        if (string_util::equal_ignore_case(fsname, SD.name)) {
-            ret = SD.prefix;
+        if (string_util::equal_ignore_case(fsname, SDVolume.name)) {
+            ret = SDVolume.prefix;
             ret += tail;
             return ret;
         }
