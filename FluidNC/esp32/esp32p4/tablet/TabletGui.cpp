@@ -1300,7 +1300,7 @@ int TabletGui::buildRunBar(lv_obj_t* screen, int y) {
     set_left_button(nullptr, LV_SYMBOL_PLAY, RunAction::None);
     set_right_button(nullptr, LV_SYMBOL_STOP, RunAction::None);
 
-    _ddmenu = make_dropdown(_run_area, 681, 11, 111, 50, "Probe\nUnlock\nReset", _f28, false);
+    _ddmenu = make_dropdown(_run_area, 681, 11, 111, 50, "Home\nProbe\nUnlock\nReset", _f28, false);
     lv_dropdown_set_text(_ddmenu, "Menu");
     lv_obj_add_event_cb(_ddmenu, &TabletGui::onMenuChanged, LV_EVENT_VALUE_CHANGED, this);
 
