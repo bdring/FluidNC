@@ -210,7 +210,7 @@ namespace {
         RecordingCallback cb;
         GrblParser        parser(cb);
 
-        EXPECT_TRUE(parser.handle_message("[MSG: Files changed]"));
+        EXPECT_TRUE(parser.handle_message("[MSG:Files changed]"));
         EXPECT_EQ(cb.refresh_files_count, 1);
     }
 
@@ -227,7 +227,7 @@ namespace {
         RecordingCallback cb;
         GrblParser        parser(cb);
 
-        // Unlike [MSG:RST] and [MSG: Files changed], a generic [MSG:...]
+        // Unlike [MSG:RST] and [MSG:Files changed], a generic [MSG:...]
         // line isn't handled -- it's the caller's job to show it as a
         // plain log line, matching the Python version's return False.
         EXPECT_FALSE(parser.handle_message("[MSG:Some info]"));

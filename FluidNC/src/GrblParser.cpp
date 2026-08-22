@@ -253,7 +253,10 @@ bool GrblParser::handle_message(const std::string& msg) {
         grbl_get_modal(msg);
         return true;
     }
-    if (string_util::starts_with_ignore_case(msg, "[MSG: Files changed]")) {
+    // No space after "[MSG:" -- matches HashFS.cpp's log_msg("Files changed")
+    // exactly (log_msg() doesn't insert one; LogStream's destructor just
+    // appends the closing "]").
+    if (string_util::starts_with_ignore_case(msg, "[MSG:Files changed]")) {
         _callback.refresh_files();
         return true;
     }
