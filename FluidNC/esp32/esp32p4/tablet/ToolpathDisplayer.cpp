@@ -20,6 +20,16 @@ void ToolpathDisplayer::build(lv_obj_t* parent, int x, int y, int w, int h) {
     lv_obj_set_pos(_canvas, x, y);
     lv_obj_add_event_cb(_canvas, &ToolpathDisplayer::onClick, LV_EVENT_CLICKED, this);
     lv_obj_add_flag(_canvas, LV_OBJ_FLAG_CLICKABLE);
+    // _toolMarker (below) is a real child object, and moveTool() can
+    // legitimately position it outside the canvas's own bounds (the tool
+    // can jog off the visible/auto-fit area). A scrollable object reacts
+    // to that by auto-scrolling its whole viewport to keep the child in
+    // view -- which for a canvas just shifts what's already-rendered
+    // pixel content away from (0,0), revealing whatever is behind it
+    // (this area's own parent background) as a stripe at the opposite
+    // edge. The canvas is a fixed-size drawing surface, never meant to
+    // scroll, so turn that off outright.
+    lv_obj_remove_flag(_canvas, LV_OBJ_FLAG_SCROLLABLE);
 
     // Tool-position marker -- a small circle, child of the canvas so its
     // coordinates are naturally relative to the canvas's own origin (see
@@ -235,8 +245,36 @@ void ToolpathDisplayer::moveTool(const ToolpathPoint& pos) {
         return;
     }
     ToolpathPoint pp = project(pos);
-    int32_t       r  = lv_obj_get_width(_toolMarker) / 2;
-    lv_obj_set_pos(_toolMarker, xToPixel(pp.x) - r, yToPixel(pp.y) - r);
+    int32_t       d  = lv_obj_get_width(_toolMarker);
+    int32_t       r  = d / 2;
+    int32_t       px = xToPixel(pp.x) - r;
+    int32_t       py = yToPixel(pp.y) - r;
+
+    // Clamp the marker to stay inside the canvas rather than letting it
+    // move to a real off-canvas position -- turning off LV_OBJ_FLAG_
+    // SCROLLABLE on the canvas (see build()) stopped it from horizontally
+    // auto-scrolling the whole (already-rendered) canvas to keep an
+    // out-of-bounds child in view, but not vertically; pinning the
+    // marker itself sidesteps that regardless of axis. Recolor it so
+    // "pinned at the edge" doesn't read as "the tool is actually there".
+    bool pinned = false;
+    if (px < 0) {
+        px     = 0;
+        pinned = true;
+    } else if (px > _canvasW - d) {
+        px     = _canvasW - d;
+        pinned = true;
+    }
+    if (py < 0) {
+        py     = 0;
+        pinned = true;
+    } else if (py > _canvasH - d) {
+        py     = _canvasH - d;
+        pinned = true;
+    }
+
+    lv_obj_set_pos(_toolMarker, px, py);
+    lv_obj_set_style_bg_color(_toolMarker, pinned ? lv_color_hex(0xff8800) : lv_color_hex(0xff00ff), 0);
     lv_obj_remove_flag(_toolMarker, LV_OBJ_FLAG_HIDDEN);
 }
 
