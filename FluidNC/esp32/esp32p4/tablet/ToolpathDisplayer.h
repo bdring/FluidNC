@@ -76,6 +76,10 @@ private:
     // relative to the canvas's own origin -- see moveTool().
     lv_obj_t* _toolMarker = nullptr;
 
+    // The loaded path's own X/Y/Z extent (excluding the tool marker's
+    // position), shown top-right -- see render()'s bbox-text comment.
+    lv_obj_t* _bboxLabel = nullptr;
+
     // Tessellated draw list -- see the file header comment for why arcs
     // are flattened into line segments up front instead of redrawn from
     // Toolpath output on a second interpreter pass.

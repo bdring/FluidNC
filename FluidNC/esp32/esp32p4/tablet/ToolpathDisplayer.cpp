@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <limits>
 
 void ToolpathDisplayer::build(lv_obj_t* parent, int x, int y, int w, int h) {
@@ -48,6 +49,14 @@ void ToolpathDisplayer::build(lv_obj_t* parent, int x, int y, int w, int h) {
     lv_obj_set_style_bg_color(_toolMarker, lv_color_hex(0xff00ff), 0);  // magenta, matching displayer.js's drawTool()
     lv_obj_set_style_bg_opa(_toolMarker, LV_OPA_COVER, 0);
     lv_obj_add_flag(_toolMarker, LV_OBJ_FLAG_HIDDEN);  // shown once a real position arrives -- see moveTool()
+
+    // Loaded path's X/Y/Z extent -- see render()'s bbox-text comment.
+    _bboxLabel = lv_label_create(_canvas);
+    lv_obj_set_style_text_font(_bboxLabel, &lv_font_montserrat_20, 0);
+    lv_obj_set_style_text_color(_bboxLabel, lv_color_black(), 0);
+    lv_obj_set_style_text_align(_bboxLabel, LV_TEXT_ALIGN_RIGHT, 0);
+    lv_obj_align(_bboxLabel, LV_ALIGN_TOP_RIGHT, -4, 2);
+    lv_obj_add_flag(_bboxLabel, LV_OBJ_FLAG_HIDDEN);  // shown once a path is loaded -- see render()
 
     // Draws the default, no-file-loaded view (origin-centered box -- see
     // render()'s comment) immediately, rather than leaving a blank canvas
@@ -182,6 +191,39 @@ void ToolpathDisplayer::render() {
             maxX             = std::max({ maxX, pa.x, pb.x });
             maxY             = std::max({ maxY, pa.y, pb.y });
         }
+
+        // Loaded path's own X/Y/Z extent, in machine coordinates -- NOT
+        // the projected/view-fit bbox above (which folds in the tool
+        // marker's position too, to keep it on screen -- see below).
+        // Shown top-right so the numbers reflect the file itself,
+        // regardless of where the tool currently happens to be.
+        double wMinX = std::numeric_limits<double>::infinity(), wMinY = wMinX, wMinZ = wMinX;
+        double wMaxX = -wMinX, wMaxY = -wMinX, wMaxZ = -wMinX;
+        for (auto& seg : _segments) {
+            for (const ToolpathPoint& p : { seg.a, seg.b }) {
+                wMinX = std::min(wMinX, p.x);
+                wMinY = std::min(wMinY, p.y);
+                wMinZ = std::min(wMinZ, p.z);
+                wMaxX = std::max(wMaxX, p.x);
+                wMaxY = std::max(wMaxY, p.y);
+                wMaxZ = std::max(wMaxZ, p.z);
+            }
+        }
+        // Not lv_label_set_text_fmt(): LVGL's own lightweight snprintf
+        // doesn't support %f (it silently drops the conversion and
+        // prints a bare "f"), so format with the real libc snprintf and
+        // hand the finished string to lv_label_set_text() instead.
+        char bboxText[96];
+        snprintf(bboxText, sizeof(bboxText),
+                 "X %.2f .. %.2f\n"
+                 "Y %.2f .. %.2f\n"
+                 "Z %.2f .. %.2f",
+                 wMinX, wMaxX, wMinY, wMaxY, wMinZ, wMaxZ);
+        lv_label_set_text(_bboxLabel, bboxText);
+        lv_obj_remove_flag(_bboxLabel, LV_OBJ_FLAG_HIDDEN);
+    }
+    if (_segments.empty()) {
+        lv_obj_add_flag(_bboxLabel, LV_OBJ_FLAG_HIDDEN);
     }
     // The tool marker's own position has to be included in the fit too --
     // otherwise, if the machine's real position happens to be outside the
@@ -245,6 +287,28 @@ void ToolpathDisplayer::render() {
     lv_draw_line_dsc_t dsc;
     lv_draw_line_dsc_init(&dsc);
     dsc.width = 1;
+
+    // X/Y/Z axis reference lines through the origin, drawn first so the
+    // path (and the origin marker) draw on top of them. Endpoints are a
+    // world coordinate far beyond anything real (Z is only visually
+    // meaningful in oblique view -- see currentProjection()'s yz
+    // coefficient; under top view it projects to a single point at the
+    // origin and draws nothing, which is correct/expected), relying on
+    // the canvas layer's own clip area (set up by lv_canvas_init_layer()
+    // above) to cut them off at the visible edges rather than computing
+    // an exact in-bounds endpoint per axis/view.
+    constexpr double kAxisReach = 1.0e5;
+    dsc.color                   = lv_palette_main(LV_PALETTE_GREY);
+    for (const auto& axisEnd : { ToolpathPoint { kAxisReach, 0, 0 }, ToolpathPoint { 0, kAxisReach, 0 },
+                                  ToolpathPoint { 0, 0, kAxisReach } }) {
+        ToolpathPoint pa = project({ -axisEnd.x, -axisEnd.y, -axisEnd.z });
+        ToolpathPoint pb = project(axisEnd);
+        dsc.p1.x         = xToPixel(pa.x);
+        dsc.p1.y         = yToPixel(pa.y);
+        dsc.p2.x         = xToPixel(pb.x);
+        dsc.p2.y         = yToPixel(pb.y);
+        lv_draw_line(&layer, &dsc);
+    }
 
     for (auto& seg : _segments) {
         ToolpathPoint pa = project(seg.a);
