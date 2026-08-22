@@ -59,6 +59,11 @@ public:
     // LVGL's own compositor already handles erasing the old position and
     // drawing the new one when an object moves, so there's no need to
     // snapshot/restore canvas pixels by hand.
+    //
+    // Before a file is loaded (_segments empty), the view itself is
+    // defined by the tool's current position (see render()'s default-box
+    // comment), so this triggers a full render() rather than just
+    // repositioning the marker within the last-computed scale.
     void moveTool(const ToolpathPoint& pos);
 
 private:
@@ -84,7 +89,10 @@ private:
 
     // ---- View state ----
     // 0 = oblique (matches displayer.js's obliqueView()), 1 = top-down.
-    int _viewMode = 0;
+    // Starts in top view (1) so the default, no-file-loaded view (see
+    // render()) matches the user's expectation of a plan view of the
+    // origin -- oblique/top can still be cycled by tapping, as usual.
+    int _viewMode = 1;
 
     struct Projection {
         double xx, xy, xz, yx, yy, yz;
@@ -113,6 +121,13 @@ private:
                       const ToolpathPoint& center, int rotations) override;
 
     void render();  // compute bbox over _segments (projected), scale, redraw the canvas
+
+    // Repositions/clamps/recolors _toolMarker against the current
+    // _scaler/_xOffset/_yOffset without recomputing them -- the tail end
+    // of what moveTool() used to do inline. Split out so render() can
+    // call it after a redraw without moveTool() calling render() calling
+    // moveTool() calling render()... -- see moveTool()'s comment.
+    void positionToolMarker();
 
     static void onClick(lv_event_t* e);
 };

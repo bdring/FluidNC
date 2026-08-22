@@ -49,7 +49,10 @@ void ToolpathDisplayer::build(lv_obj_t* parent, int x, int y, int w, int h) {
     lv_obj_set_style_bg_opa(_toolMarker, LV_OPA_COVER, 0);
     lv_obj_add_flag(_toolMarker, LV_OBJ_FLAG_HIDDEN);  // shown once a real position arrives -- see moveTool()
 
-    clear();
+    // Draws the default, no-file-loaded view (origin-centered box -- see
+    // render()'s comment) immediately, rather than leaving a blank canvas
+    // until the first status report or file load.
+    render();
 }
 
 void ToolpathDisplayer::clear() {
@@ -134,22 +137,51 @@ void ToolpathDisplayer::render() {
         return;
     }
     clear();
-    if (_segments.empty() && !_haveTool) {
-        lv_obj_add_flag(_toolMarker, LV_OBJ_FLAG_HIDDEN);  // nothing at all to show
-        return;
-    }
 
     double minX = std::numeric_limits<double>::infinity();
     double minY = std::numeric_limits<double>::infinity();
     double maxX = -std::numeric_limits<double>::infinity();
     double maxY = -std::numeric_limits<double>::infinity();
-    for (auto& seg : _segments) {
-        ToolpathPoint pa = project(seg.a);
-        ToolpathPoint pb = project(seg.b);
-        minX             = std::min({ minX, pa.x, pb.x });
-        minY             = std::min({ minY, pa.y, pb.y });
-        maxX             = std::max({ maxX, pa.x, pb.x });
-        maxY             = std::max({ maxY, pa.y, pb.y });
+    if (_segments.empty()) {
+        // No file loaded yet -- fit to a box centered on the origin
+        // (roughly 200 x 100 machine units), growing symmetrically about
+        // the origin on whichever axis the tool's current position
+        // exceeds. Growing it asymmetrically instead -- as if the tool
+        // point were just folded into a fixed default box the way it's
+        // folded into a loaded path's own bbox below -- would shift the
+        // fitted rectangle, and hence the whole view (including the
+        // origin marker), toward whichever direction the tool moved,
+        // rather than keeping the origin fixed at the center and simply
+        // zooming out.
+        constexpr double kDefaultHalfWidth  = 100.0;
+        constexpr double kDefaultHalfHeight = 50.0;
+        double            halfWidth          = kDefaultHalfWidth;
+        double            halfHeight         = kDefaultHalfHeight;
+        if (_haveTool) {
+            halfWidth  = std::max(halfWidth, std::fabs(_lastToolPos.x));
+            halfHeight = std::max(halfHeight, std::fabs(_lastToolPos.y));
+        }
+        ToolpathPoint corners[4] = {
+            project({ -halfWidth, -halfHeight, 0 }),
+            project({ halfWidth, -halfHeight, 0 }),
+            project({ halfWidth, halfHeight, 0 }),
+            project({ -halfWidth, halfHeight, 0 }),
+        };
+        for (auto& c : corners) {
+            minX = std::min(minX, c.x);
+            minY = std::min(minY, c.y);
+            maxX = std::max(maxX, c.x);
+            maxY = std::max(maxY, c.y);
+        }
+    } else {
+        for (auto& seg : _segments) {
+            ToolpathPoint pa = project(seg.a);
+            ToolpathPoint pb = project(seg.b);
+            minX             = std::min({ minX, pa.x, pb.x });
+            minY             = std::min({ minY, pa.y, pb.y });
+            maxX             = std::max({ maxX, pa.x, pb.x });
+            maxY             = std::max({ maxY, pa.y, pb.y });
+        }
     }
     // The tool marker's own position has to be included in the fit too --
     // otherwise, if the machine's real position happens to be outside the
@@ -184,8 +216,28 @@ void ToolpathDisplayer::render() {
     if (_scaler <= 0) {
         _scaler = 1;
     }
-    _xOffset = inset - minX * _scaler;
-    _yOffset = (_canvasH - inset) - minY * (-_scaler);
+    if (_segments.empty()) {
+        // Anchor on the canvas's own center rather than the fitted box's
+        // min corner (see below) -- the box is symmetric about the
+        // origin by construction, so this keeps the origin exactly at
+        // the canvas center regardless of the canvas's aspect ratio (an
+        // inset-anchored fit only centers when the box and canvas happen
+        // to share an aspect ratio) and, critically, keeps it there as
+        // the tool moves and the box grows: an inset-anchored fit only
+        // moves the min edge of whichever axis is growing, which shifts
+        // that axis's *offset* even though its own on-screen position
+        // stays pinned to the fixed inset -- so the *other*, non-growing
+        // axis's offset (computed from the same shared _scaler) drifts
+        // instead, since its half-extent no longer maps to the same
+        // pixel span it used to. Centering sidesteps that: the origin's
+        // pixel position never depends on _scaler at all.
+        ToolpathPoint origin = project({ 0, 0, 0 });
+        _xOffset              = _canvasW / 2.0 - origin.x * _scaler;
+        _yOffset              = _canvasH / 2.0 + origin.y * _scaler;
+    } else {
+        _xOffset = inset - minX * _scaler;
+        _yOffset = (_canvasH - inset) - minY * (-_scaler);
+    }
 
     lv_layer_t layer;
     lv_canvas_init_layer(_canvas, &layer);
@@ -230,9 +282,9 @@ void ToolpathDisplayer::render() {
 
     // Re-show the tool marker at its last known position, reprojected
     // against this (possibly just-changed, e.g. via a view-cycle tap)
-    // scale/view -- see moveTool().
+    // scale/view.
     if (_haveTool) {
-        moveTool(_lastToolPos);
+        positionToolMarker();
     } else {
         lv_obj_add_flag(_toolMarker, LV_OBJ_FLAG_HIDDEN);
     }
@@ -241,10 +293,24 @@ void ToolpathDisplayer::render() {
 void ToolpathDisplayer::moveTool(const ToolpathPoint& pos) {
     _lastToolPos = pos;
     _haveTool    = true;
+    if (_segments.empty()) {
+        // No file loaded -- the view itself (the default box, folded
+        // with the tool's own position -- see render()) depends on where
+        // the tool is, so it needs a full recompute on every update, not
+        // just a reposition within a view that was fit for something
+        // else. render() calls positionToolMarker() itself once it's
+        // done, so this doesn't fall through to that call below.
+        render();
+        return;
+    }
+    positionToolMarker();
+}
+
+void ToolpathDisplayer::positionToolMarker() {
     if (!_toolMarker) {
         return;
     }
-    ToolpathPoint pp = project(pos);
+    ToolpathPoint pp = project(_lastToolPos);
     int32_t       d  = lv_obj_get_width(_toolMarker);
     int32_t       r  = d / 2;
     int32_t       px = xToPixel(pp.x) - r;
