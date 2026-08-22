@@ -73,7 +73,7 @@ public:
     virtual void update_state(const GrblState& state) {}
     virtual void update_modal(const GrblModal& modal) {}
     virtual void refresh_files() {}
-    virtual void handle_soft_reset() {}
+    virtual void handle_soft_reset(const std::string& msg) {}
     virtual void handle_hard_reset() {}
     virtual void handle_error(const std::string& msg) {}
     virtual void handle_ok() {}

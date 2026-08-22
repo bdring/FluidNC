@@ -12,6 +12,7 @@ namespace {
         std::vector<GrblModal> modals;
         int                    ok_count            = 0;
         int                    soft_reset_count    = 0;
+        std::string            soft_reset_msg;
         int                    hard_reset_count    = 0;
         int                    refresh_files_count = 0;
         std::vector<std::string> errors;
@@ -21,7 +22,10 @@ namespace {
         void update_state(const GrblState& state) override { states.push_back(state); }
         void update_modal(const GrblModal& modal) override { modals.push_back(modal); }
         void refresh_files() override { refresh_files_count++; }
-        void handle_soft_reset() override { soft_reset_count++; }
+        void handle_soft_reset(const std::string& msg) override {
+            soft_reset_count++;
+            soft_reset_msg = msg;
+        }
         void handle_hard_reset() override { hard_reset_count++; }
         void handle_error(const std::string& msg) override { errors.push_back(msg); }
         void handle_ok() override { ok_count++; }
@@ -191,6 +195,7 @@ namespace {
 
         EXPECT_TRUE(parser.handle_message("Grbl 3.7 ['$' for help]"));
         EXPECT_EQ(cb.soft_reset_count, 1);
+        EXPECT_EQ(cb.soft_reset_msg, "Grbl 3.7 ['$' for help]");
     }
 
     TEST(GrblParser, HardReset) {

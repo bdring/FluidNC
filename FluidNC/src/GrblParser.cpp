@@ -293,7 +293,7 @@ bool GrblParser::handle_message(const std::string& msg) {
         return false;
     }
     if (string_util::starts_with_ignore_case(msg, "Grbl ")) {
-        _callback.handle_soft_reset();
+        _callback.handle_soft_reset(msg);
         return true;
     }
     return false;

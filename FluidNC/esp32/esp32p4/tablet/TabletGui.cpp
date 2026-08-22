@@ -1044,8 +1044,12 @@ void TabletGui::refresh_files() {
     requestFileList();
 }
 
-void TabletGui::handle_soft_reset() {
-    // Matches the Python original: just a debug print, nothing else.
+void TabletGui::handle_soft_reset(const std::string& msg) {
+    // The Python original just debug-printed this and dropped it; here
+    // it's worth showing, since GrblParser::handle_message() otherwise
+    // consumes the whole "Grbl ..." startup banner as a pure control
+    // signal (there's no other path back to the message log for it).
+    add_message(msg);
 }
 
 void TabletGui::handle_hard_reset() {
@@ -1120,7 +1124,15 @@ void TabletGui::build(lv_obj_t* screen) {
     // ---- Overlays ----
     static constexpr int overlay_y = 135;
     static constexpr int overlay_h = HEIGHT - overlay_y;
-    _jog_overlay   = make_area(screen, 0, overlay_y, WIDTH, overlay_h, _theme.jog_bg);
+    // jog_overlay_h reaches all the way to the bottom of the physical
+    // screen instead of stopping at overlay_h (the original 800x480
+    // pixel-exact port's bottom edge), so the messages box below the jog
+    // grid can grow into what would otherwise be blank space now that
+    // the panel isn't rotated to landscape -- see the messages box below.
+    // files_overlay keeps the original overlay_h; nothing in it needs
+    // the extra room.
+    int jog_overlay_h = lv_obj_get_height(screen) - overlay_y;
+    _jog_overlay       = make_area(screen, 0, overlay_y, WIDTH, jog_overlay_h, _theme.jog_bg);
     _overlays.push_back({ "jog", _jog_overlay });
     _files_overlay = make_area(screen, 0, overlay_y, WIDTH, overlay_h, _theme.files_bg);
     _overlays.push_back({ "files", _files_overlay });
@@ -1197,7 +1209,7 @@ void TabletGui::build(lv_obj_t* screen) {
 
     // ---- Messages ----
     static constexpr int message_y = jog_grid_y + jog_grid_h;
-    static constexpr int message_h = overlay_h - message_y;
+    int                  message_h = jog_overlay_h - message_y;
     _messages = make_message_box(_jog_overlay, "Messages", 0, message_y, WIDTH, message_h, _f18);
 
     // ---- Files / GCode preview (files_overlay) ----

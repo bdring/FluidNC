@@ -169,17 +169,16 @@ void LCDChannel::init() {
 
     // display_cfg.width/height (800x1280) is the panel's native, physical
     // orientation -- what dsi_panel_init()/my_disp_flush's framebuffer
-    // stride is fixed to. The tablet UI we're porting is landscape, so we
-    // ask LVGL to rotate: it swaps the *logical* resolution it hands to
-    // widgets/layout (lv_display_get_horizontal_resolution() below becomes
-    // 1280) and transparently rotates the touch driver's raw coordinates
-    // (see lv_indev.c's indev_pointer_proc), so my_touchpad_read needed no
-    // change -- but the rendered *pixels* are only rotated because
-    // my_disp_flush explicitly calls lv_draw_sw_rotate() on them; LVGL
-    // does not do that part automatically for a custom flush_cb.
+    // stride is fixed to. The tablet UI is 800 wide, matching that native
+    // width directly, so no rotation is needed: logical == physical
+    // orientation, my_disp_flush's rotation branch (lv_draw_sw_rotate())
+    // never triggers, and the touch driver's raw coordinates pass through
+    // unmodified. (An earlier version rotated 270 degrees to landscape,
+    // matching the panel's usual mounting -- rotate back to that if this
+    // board ends up mounted landscape instead of portrait.)
     lv_display = lv_display_create(display_cfg.width, display_cfg.height);
     lv_display_set_flush_cb(lv_display, my_disp_flush);
-    lv_display_set_rotation(lv_display, LV_DISPLAY_ROTATION_270);
+    lv_display_set_rotation(lv_display, LV_DISPLAY_ROTATION_0);
 
     int32_t logical_width = lv_display_get_horizontal_resolution(lv_display);
     size_t  draw_buf_size = logical_width * DRAW_BUF_HEIGHT;
@@ -234,9 +233,26 @@ size_t LCDChannel::write(uint8_t c) {
         _writeLastWasCR = (ch == '\r');
     }
     if (ch == '\n' || ch == '\r') {
-        xSemaphoreTake(pending_lines_mutex, portMAX_DELAY);
-        pending_lines.push(_writeLineBuf);
-        xSemaphoreGive(pending_lines_mutex);
+        // Channel::sendLine() only queues through output_loop once
+        // outputTask exists; until then (all of FluidNC's own setup(),
+        // which is most of its startup sequence -- polling_loop/
+        // output_loop aren't created until protocol_main_loop() runs,
+        // from loop(), after setup() returns) it calls print_msg()/
+        // write() synchronously on whatever task is doing the logging,
+        // i.e. the setup() task itself. Nothing else touches LVGL during
+        // that window (polling_loop doesn't exist yet to call handle()),
+        // so it's safe -- and means FluidNC's boot log can actually
+        // render live on the otherwise-idle screen instead of silently
+        // piling up in pending_lines until polling starts and dumping
+        // out all at once.
+        if (!outputTask) {
+            _gui.handleLine(_writeLineBuf);
+            lv_timer_handler();
+        } else {
+            xSemaphoreTake(pending_lines_mutex, portMAX_DELAY);
+            pending_lines.push(_writeLineBuf);
+            xSemaphoreGive(pending_lines_mutex);
+        }
         _writeLineBuf.clear();
         return 1;
     }
@@ -317,7 +333,6 @@ Error LCDChannel::pollLine(char* line) {
     size_t len = std::min(cmd.size(), size_t(maxLine - 1));
     memcpy(line, cmd.data(), len);
     line[len] = '\0';
-    ::printf("pollLine: %s\n", line);
     return Error::Ok;
 }
 

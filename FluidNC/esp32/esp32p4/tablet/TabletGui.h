@@ -64,7 +64,7 @@ private:
     void update_state(const GrblState& state) override;
     void update_modal(const GrblModal& modal) override;
     void refresh_files() override;
-    void handle_soft_reset() override;
+    void handle_soft_reset(const std::string& msg) override;
     void handle_hard_reset() override;
     void handle_error(const std::string& msg) override;
     void handle_ok() override {}
