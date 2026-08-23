@@ -321,16 +321,25 @@ private:
     // call instead of appending to it.
     std::deque<std::string> _messageLines;
 
+    // Shared transparent full-screen catcher behind both the messages and
+    // files expanded panels (similar look to the numpad popup: a
+    // transparent full-screen catcher plus an opaque panel). The two
+    // panels' content is mutually exclusive to show, but both are built
+    // as children of this one overlay rather than each getting its own
+    // identical copy -- see buildOverlay(). Visibility is controlled per
+    // panel (_messagesPanel/_filesPanel's own HIDDEN flag), not on the
+    // overlay, since hiding the shared overlay would hide both at once.
+    lv_obj_t* _overlay = nullptr;
+    void      buildOverlay(lv_obj_t* screen);
+
     // The docked messages bar is deliberately short -- the last few
     // lines are usually enough -- but a button in its own top-right
-    // corner pops it out to a much bigger overlay (similar look to the
-    // numpad popup: a transparent full-screen catcher plus an opaque
-    // panel) for the occasional times more history is wanted. _messages
-    // itself is reparented between the docked bar and the overlay's
-    // panel rather than duplicated, so there's only ever one copy of the
+    // corner pops it out to a much bigger overlay (see _overlay above)
+    // for the occasional times more history is wanted. _messages itself
+    // is reparented between the docked bar and the overlay's panel
+    // rather than duplicated, so there's only ever one copy of the
     // message text to keep in sync.
     lv_obj_t*            _messagesExpandBtn = nullptr;
-    lv_obj_t*            _messagesOverlay   = nullptr;
     lv_obj_t*            _messagesPanel     = nullptr;
     lv_obj_t*            _messagesShrinkBtn = nullptr;
     int                  _messagesDockY     = 0;
@@ -357,14 +366,14 @@ private:
     static void onGcodeCellDraw(lv_event_t* e);
 
     // Same expand-to-overlay pattern as the messages pane (see its header
-    // comment) -- _filestable/_gcode are reparented between _files_bar
-    // and _filesPanel rather than duplicated. Unlike _messages (a direct
-    // child of _screen, needing its absolute Y restored on shrink), these
-    // two are children of _files_bar itself, so only their docked height
-    // needs remembering -- their relative x positions (0 and gcode_x)
-    // are already correct once they're back in _files_bar.
+    // comment and _overlay above) -- _filestable/_gcode are reparented
+    // between _files_bar and _filesPanel rather than duplicated. Unlike
+    // _messages (a direct child of _screen, needing its absolute Y
+    // restored on shrink), these two are children of _files_bar itself,
+    // so only their docked height needs remembering -- their relative x
+    // positions (0 and gcode_x) are already correct once they're back in
+    // _files_bar.
     lv_obj_t* _filesExpandBtn = nullptr;
-    lv_obj_t* _filesOverlay   = nullptr;
     lv_obj_t* _filesPanel     = nullptr;
     lv_obj_t* _filesShrinkBtn = nullptr;
     int       _filesDockH     = 0;

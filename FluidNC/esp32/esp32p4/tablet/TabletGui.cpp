@@ -1293,9 +1293,10 @@ void TabletGui::build(lv_obj_t* screen) {
     y     = buildRunBar(screen, y);
     y     = buildDroBar(screen, y);
     y     = buildJogBar(screen, y);
-    y     = buildFiles(screen, y);
-    y     = buildToolpath(screen, y);
-    y     = buildMessages(screen, y);
+    buildOverlay(screen);
+    y = buildFiles(screen, y);
+    y = buildToolpath(screen, y);
+    y = buildMessages(screen, y);
     buildNumpad(screen);
     finishStartup(screen);
 }
@@ -1423,6 +1424,36 @@ int TabletGui::buildJogBar(lv_obj_t* screen, int y) {
     return y + jog_bar_h;
 }
 
+void TabletGui::buildOverlay(lv_obj_t* screen) {
+    _overlay = lv_obj_create(screen);
+    lv_obj_set_pos(_overlay, 0, 0);
+    lv_obj_set_size(_overlay, WIDTH, lv_obj_get_height(screen));
+    lv_obj_set_style_bg_opa(_overlay, 0, 0);
+    lv_obj_set_style_border_width(_overlay, 0, 0);
+    // lv_obj_create() picks up the active theme's default padding, which
+    // would offset a child positioned via lv_obj_set_pos() by
+    // pad_left/pad_top -- left _filesPanel/_messagesPanel's left margin
+    // bigger than their right, since their width is computed from the
+    // fixed WIDTH, not adjusted for that offset. make_area() (used for
+    // the panels themselves) already zeroes this; this bare
+    // lv_obj_create() needs it explicitly too.
+    lv_obj_set_style_pad_all(_overlay, 0, 0);
+    lv_obj_set_scrollbar_mode(_overlay, LV_SCROLLBAR_MODE_OFF);
+    // lv_obj_create() is scrollable (i.e. draggable) by default; this is
+    // a fixed backdrop, not something a touch-drag should be able to pan.
+    lv_obj_remove_flag(_overlay, LV_OBJ_FLAG_SCROLLABLE);
+    // lv_obj_create() is also clickable by default, which would make this
+    // full-screen (if transparent) backdrop swallow touches everywhere,
+    // including over the run bar's Start/Stop/menu -- nothing dismisses
+    // either popup by tapping the backdrop (only their own shrink buttons
+    // do), so it doesn't need to intercept clicks at all.
+    lv_obj_remove_flag(_overlay, LV_OBJ_FLAG_CLICKABLE);
+    // Stays visible always -- _filesPanel/_messagesPanel each carry their
+    // own HIDDEN flag instead (see expandFiles()/expandMessages()), since
+    // this overlay is shared by both and hiding it would hide both panels
+    // at once.
+}
+
 int TabletGui::buildFiles(lv_obj_t* screen, int y) {
     // ---- Files / GCode preview (files_overlay) ----
     static constexpr int files_bar_h = 380;
@@ -1432,9 +1463,9 @@ int TabletGui::buildFiles(lv_obj_t* screen, int y) {
     // into _filesPanel's own top strip on expand (see expandFiles()) --
     // switching filesystems should stay available there too, not just
     // in the docked view.
-    _fsSdBtn      = lv_obj_get_parent(make_button("/sd", _files_bar, 4, 4, kFsBtnW, kFsRowH - 8, _f20, &TabletGui::onFsSdClick));
-    _fsLocalfsBtn = lv_obj_get_parent(
-        make_button("/localfs", _files_bar, kFsBtnW + 8, 4, kFsBtnW, kFsRowH - 8, _f20, &TabletGui::onFsLocalfsClick));
+    _fsSdBtn = lv_obj_get_parent(make_button("/sd", _files_bar, 4, 4, kFsBtnW, kFsRowH - 8, _f20, &TabletGui::onFsSdClick));
+    _fsLocalfsBtn =
+        lv_obj_get_parent(make_button("/localfs", _files_bar, kFsBtnW + 8, 4, kFsBtnW, kFsRowH - 8, _f20, &TabletGui::onFsLocalfsClick));
     updateFsButtons();
 
     int table_y = kFsRowH;
@@ -1487,25 +1518,15 @@ int TabletGui::buildFiles(lv_obj_t* screen, int y) {
     // Pops the docked bar out to a much bigger overlay -- same pattern as
     // the messages pane (see its header comment).
     // Same strip as the filesystem selector buttons above.
-    _filesExpandBtn = lv_obj_get_parent(make_button(LV_SYMBOL_UP, _files_bar, WIDTH - kFsRowH + 4, 4, kFsRowH - 8, kFsRowH - 8,
-                                                     _f20, &TabletGui::onFilesExpandClick));
+    _filesExpandBtn = lv_obj_get_parent(
+        make_button(LV_SYMBOL_UP, _files_bar, WIDTH - kFsRowH + 4, 4, kFsRowH - 8, kFsRowH - 8, _f20, &TabletGui::onFilesExpandClick));
     lv_obj_move_foreground(_filesExpandBtn);
 
-    _filesOverlay = lv_obj_create(screen);
-    lv_obj_set_pos(_filesOverlay, 0, 0);
-    lv_obj_set_size(_filesOverlay, WIDTH, lv_obj_get_height(screen));
-    lv_obj_set_style_bg_opa(_filesOverlay, 0, 0);
-    lv_obj_set_style_border_width(_filesOverlay, 0, 0);
-    lv_obj_set_scrollbar_mode(_filesOverlay, LV_SCROLLBAR_MODE_OFF);
-    // See buildMessages()'s comments on _messagesOverlay for both of these.
-    lv_obj_remove_flag(_filesOverlay, LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_remove_flag(_filesOverlay, LV_OBJ_FLAG_CLICKABLE);
-
-    static constexpr int panel_margin     = 30;
+    static constexpr int panel_margin     = 10;
     static constexpr int panel_top_margin = kRunBarH + 6;
     int                  panel_w          = WIDTH - panel_margin * 2;
     int                  panel_h          = lv_obj_get_height(screen) - panel_top_margin - panel_margin;
-    _filesPanel = make_area(_filesOverlay, panel_margin, panel_top_margin, panel_w, panel_h, _theme.numpad_bg);
+    _filesPanel                           = make_area(_overlay, panel_margin, panel_top_margin, panel_w, panel_h, _theme.numpad_bg);
     lv_obj_remove_flag(_filesPanel, LV_OBJ_FLAG_SCROLLABLE);
 
     // Backs the fs-selector/shrink-button row with the same color as the
@@ -1514,10 +1535,10 @@ int TabletGui::buildFiles(lv_obj_t* screen, int y) {
     // buttons looking the same whether docked or expanded.
     make_area(_filesPanel, 0, 0, panel_w, kExpandTopRowH, _theme.files_bg);
 
-    _filesShrinkBtn = lv_obj_get_parent(make_button(LV_SYMBOL_DOWN, _filesPanel, panel_w - kMessagesBtnSize - 8, 8,
-                                                     kMessagesBtnSize, kMessagesBtnSize, _f24, &TabletGui::onFilesShrinkClick));
+    _filesShrinkBtn = lv_obj_get_parent(make_button(
+        LV_SYMBOL_DOWN, _filesPanel, panel_w - kMessagesBtnSize - 8, 8, kMessagesBtnSize, kMessagesBtnSize, _f24, &TabletGui::onFilesShrinkClick));
 
-    lv_obj_add_flag(_filesOverlay, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_add_flag(_filesPanel, LV_OBJ_FLAG_HIDDEN);
 
     return y + files_bar_h;
 }
@@ -1544,13 +1565,15 @@ void TabletGui::expandFiles() {
     lv_obj_set_pos(_fsLocalfsBtn, kFsBtnW + 12, 8);
 
     set_flag(_filesExpandBtn, LV_OBJ_FLAG_HIDDEN, true);
-    lv_obj_remove_flag(_filesOverlay, LV_OBJ_FLAG_HIDDEN);
-    // _filesOverlay is built (in buildFiles()) before the toolpath canvas
-    // and _messagesOverlay, both later (and thus, by default z-order,
-    // drawn on top) siblings -- raise it explicitly on every show rather
-    // than relying on build order, so the toolpath doesn't show through
-    // its lower portion.
-    lv_obj_move_foreground(_filesOverlay);
+    lv_obj_remove_flag(_filesPanel, LV_OBJ_FLAG_HIDDEN);
+    // _overlay is built (in buildOverlay()) before the toolpath canvas,
+    // a later (and thus, by default z-order, drawn on top) sibling --
+    // raise it explicitly on every show rather than relying on build
+    // order, so the toolpath doesn't show through its lower portion.
+    // Also raise _filesPanel within _overlay, in case _messagesPanel
+    // (its sibling) was expanded more recently.
+    lv_obj_move_foreground(_overlay);
+    lv_obj_move_foreground(_filesPanel);
 }
 
 void TabletGui::shrinkFiles() {
@@ -1575,7 +1598,7 @@ void TabletGui::shrinkFiles() {
     // reparented object on top of its new parent's other children,
     // which would otherwise cover _filesExpandBtn again.
     lv_obj_move_foreground(_filesExpandBtn);
-    lv_obj_add_flag(_filesOverlay, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_add_flag(_filesPanel, LV_OBJ_FLAG_HIDDEN);
 }
 
 void TabletGui::onFilesExpandClick(lv_event_t* e) {
@@ -1600,38 +1623,22 @@ int TabletGui::buildMessages(lv_obj_t* screen, int y) {
     _messagesDockH    = message_bar_h;
 
     // Pops the docked bar out to a much bigger overlay -- see the header
-    // comment on _messagesOverlay.
+    // comment on _overlay.
     _messagesExpandBtn = lv_obj_get_parent(make_button(
         LV_SYMBOL_UP, screen, WIDTH - kMessagesBtnSize - 4, y + 4, kMessagesBtnSize, kMessagesBtnSize, _f24, &TabletGui::onMessagesExpandClick));
     lv_obj_move_foreground(_messagesExpandBtn);
 
-    // ---- Expanded overlay (same shape as the numpad popup: a
-    // transparent full-screen catcher plus an opaque panel) ----
-    _messagesOverlay = lv_obj_create(screen);
-    lv_obj_set_pos(_messagesOverlay, 0, 0);
-    lv_obj_set_size(_messagesOverlay, WIDTH, lv_obj_get_height(screen));
-    lv_obj_set_style_bg_opa(_messagesOverlay, 0, 0);
-    lv_obj_set_style_border_width(_messagesOverlay, 0, 0);
-    lv_obj_set_scrollbar_mode(_messagesOverlay, LV_SCROLLBAR_MODE_OFF);
-    // lv_obj_create() is scrollable (i.e. draggable) by default; this is
-    // a fixed backdrop, not something a touch-drag should be able to pan.
-    lv_obj_remove_flag(_messagesOverlay, LV_OBJ_FLAG_SCROLLABLE);
-    // lv_obj_create() is also clickable by default, which would make this
-    // full-screen (if transparent) backdrop swallow touches everywhere,
-    // including over the run bar's Start/Stop/menu -- nothing dismisses
-    // the popup by tapping the backdrop (only _messagesShrinkBtn does),
-    // so it doesn't need to intercept clicks at all.
-    lv_obj_remove_flag(_messagesOverlay, LV_OBJ_FLAG_CLICKABLE);
-
+    // Expanded panel -- see buildOverlay() for the shared transparent
+    // full-screen catcher both this and _filesPanel sit on.
     // Top margin clears the whole run bar (Start/Stop/menu), not just the
     // usual side/bottom margin -- Stop in particular needs to stay
     // reachable at all times, since it's the one control that should
     // never be covered up.
-    static constexpr int panel_margin     = 30;
+    static constexpr int panel_margin     = 10;
     static constexpr int panel_top_margin = kRunBarH + 6;
     int                  panel_w          = WIDTH - panel_margin * 2;
     int                  panel_h          = lv_obj_get_height(screen) - panel_top_margin - panel_margin;
-    _messagesPanel                        = make_area(_messagesOverlay, panel_margin, panel_top_margin, panel_w, panel_h, _theme.numpad_bg);
+    _messagesPanel                        = make_area(_overlay, panel_margin, panel_top_margin, panel_w, panel_h, _theme.numpad_bg);
     // Same reasoning: a fixed panel, not draggable.
     lv_obj_remove_flag(_messagesPanel, LV_OBJ_FLAG_SCROLLABLE);
 
@@ -1648,7 +1655,7 @@ int TabletGui::buildMessages(lv_obj_t* screen, int y) {
                                                        _f24,
                                                        &TabletGui::onMessagesShrinkClick));
 
-    lv_obj_add_flag(_messagesOverlay, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_add_flag(_messagesPanel, LV_OBJ_FLAG_HIDDEN);
 
     return y + message_bar_h;
 }
@@ -1660,7 +1667,12 @@ void TabletGui::expandMessages() {
     lv_obj_set_pos(_messages, 0, kExpandTopRowH);
     lv_obj_set_size(_messages, panel_w, panel_h - kExpandTopRowH);
     set_flag(_messagesExpandBtn, LV_OBJ_FLAG_HIDDEN, true);
-    lv_obj_remove_flag(_messagesOverlay, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_remove_flag(_messagesPanel, LV_OBJ_FLAG_HIDDEN);
+    // See expandFiles()'s comment: raise both the shared overlay (above
+    // the toolpath canvas) and this panel (above its _filesPanel sibling,
+    // in case that one was expanded more recently).
+    lv_obj_move_foreground(_overlay);
+    lv_obj_move_foreground(_messagesPanel);
 }
 
 void TabletGui::shrinkMessages() {
@@ -1675,7 +1687,7 @@ void TabletGui::shrinkMessages() {
     // button becomes permanently hidden behind _messages after the first
     // expand/shrink round trip.
     lv_obj_move_foreground(_messagesExpandBtn);
-    lv_obj_add_flag(_messagesOverlay, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_add_flag(_messagesPanel, LV_OBJ_FLAG_HIDDEN);
 }
 
 void TabletGui::onMessagesExpandClick(lv_event_t* e) {
