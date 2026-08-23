@@ -226,6 +226,11 @@ private:
     // edge can clear the run bar (and its Start/Stop buttons) exactly,
     // rather than duplicating the number.
     static constexpr int kRunBarH = 70;
+    // Height of the filesystem-selector row above _filestable/_gcode --
+    // shared between buildFiles() and shrinkFiles(), which both need to
+    // know where the docked tables start.
+    static constexpr int kFsRowH = 44;
+    static constexpr int kFsBtnW = 140;  // shared with expandFiles()/shrinkFiles()
 
     // ---- Widget-building helpers (gui.py's make_area/basic_button/etc.) ----
     lv_obj_t* make_area(lv_obj_t* parent, int x, int y, int w, int h, lv_color_t color);
@@ -331,6 +336,11 @@ private:
     int                  _messagesDockY     = 0;
     int                  _messagesDockH     = 0;
     static constexpr int kMessagesBtnSize   = 48;
+    // Height reserved at the top of an expanded overlay's panel for its
+    // controls row (shrink button, and for files, the fs selector) --
+    // shared by expandFiles()/expandMessages() so both clear
+    // _filesShrinkBtn/_messagesShrinkBtn by the same amount.
+    static constexpr int kExpandTopRowH = kMessagesBtnSize + 16;
     void        expandMessages();
     void        shrinkMessages();
     static void onMessagesExpandClick(lv_event_t* e);
@@ -366,6 +376,18 @@ private:
     std::string  _dirName  = "/sd";
     int          _dirLevel = 0;
     std::string  _loadedFile;
+
+    // Filesystem selector (SD / LocalFS radio-style buttons above the
+    // "Files in ..." stripe) -- _fsRoot is the root dirUp() returns to at
+    // the top of a filesystem, and what selectFilesystem() switches
+    // _dirName to.
+    lv_obj_t*   _fsSdBtn      = nullptr;
+    lv_obj_t*   _fsLocalfsBtn = nullptr;
+    std::string _fsRoot       = "/sd";
+    void        selectFilesystem(const std::string& root);
+    void        updateFsButtons();
+    static void onFsSdClick(lv_event_t* e);
+    static void onFsLocalfsClick(lv_event_t* e);
 
     void requestFileList();
     void dirDown(const std::string& name);

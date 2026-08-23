@@ -802,9 +802,34 @@ void TabletGui::dirUp() {
         }
     } else {
         _dirLevel = 0;
-        _dirName  = "/sd";
+        _dirName  = _fsRoot;
     }
     requestFileList();
+}
+
+void TabletGui::selectFilesystem(const std::string& root) {
+    if (_fsRoot == root) {
+        return;
+    }
+    _fsRoot   = root;
+    _dirName  = root;
+    _dirLevel = 0;
+    updateFsButtons();
+    requestFileList();
+}
+
+void TabletGui::updateFsButtons() {
+    bool isSd = _fsRoot == "/sd";
+    lv_obj_set_style_bg_color(_fsSdBtn, isSd ? _theme.highlight_bg : _theme.bg, 0);
+    lv_obj_set_style_bg_color(_fsLocalfsBtn, isSd ? _theme.bg : _theme.highlight_bg, 0);
+}
+
+void TabletGui::onFsSdClick(lv_event_t* e) {
+    static_cast<TabletGui*>(lv_event_get_user_data(e))->selectFilesystem("/sd");
+}
+
+void TabletGui::onFsLocalfsClick(lv_event_t* e) {
+    static_cast<TabletGui*>(lv_event_get_user_data(e))->selectFilesystem("/localfs");
 }
 
 void TabletGui::showFilePreviewPlaceholder(const std::string& name) {
@@ -1402,13 +1427,26 @@ int TabletGui::buildFiles(lv_obj_t* screen, int y) {
     // ---- Files / GCode preview (files_overlay) ----
     static constexpr int files_bar_h = 380;
     _files_bar                       = make_area(screen, 0, y, WIDTH, files_bar_h, _theme.files_bg);
-    _filesDockH                      = files_bar_h;
+
+    // Filesystem selector, above the "Files in ..." stripe. Reparented
+    // into _filesPanel's own top strip on expand (see expandFiles()) --
+    // switching filesystems should stay available there too, not just
+    // in the docked view.
+    _fsSdBtn      = lv_obj_get_parent(make_button("/sd", _files_bar, 4, 4, kFsBtnW, kFsRowH - 8, _f20, &TabletGui::onFsSdClick));
+    _fsLocalfsBtn = lv_obj_get_parent(
+        make_button("/localfs", _files_bar, kFsBtnW + 8, 4, kFsBtnW, kFsRowH - 8, _f20, &TabletGui::onFsLocalfsClick));
+    updateFsButtons();
+
+    int table_y = kFsRowH;
+    int table_h = files_bar_h - kFsRowH;
+    _filesDockH = table_h;
 
     static constexpr int gcode_x = WIDTH / 2;
     static constexpr int gcode_w = WIDTH - gcode_x;
 
     _filestable = lv_table_create(_files_bar);
-    lv_obj_set_size(_filestable, WIDTH / 2, files_bar_h);
+    lv_obj_set_pos(_filestable, 0, table_y);
+    lv_obj_set_size(_filestable, WIDTH / 2, table_h);
     lv_table_set_column_width(_filestable, 0, 42);
     lv_table_set_column_width(_filestable, 1, 230);
     lv_table_set_column_width(_filestable, 2, 130);
@@ -1426,8 +1464,8 @@ int TabletGui::buildFiles(lv_obj_t* screen, int y) {
     lv_table_set_cell_value(_filestable, 0, 0, ("Files in " + _dirName).c_str());
 
     _gcode = lv_table_create(_files_bar);
-    lv_obj_set_pos(_gcode, gcode_x, 0);
-    lv_obj_set_size(_gcode, gcode_w, files_bar_h);
+    lv_obj_set_pos(_gcode, gcode_x, table_y);
+    lv_obj_set_size(_gcode, gcode_w, table_h);
     lv_table_set_column_count(_gcode, 2);
     lv_table_set_column_width(_gcode, 0, 80);
     lv_table_set_column_width(_gcode, 1, gcode_w - 80);
@@ -1448,8 +1486,9 @@ int TabletGui::buildFiles(lv_obj_t* screen, int y) {
 
     // Pops the docked bar out to a much bigger overlay -- same pattern as
     // the messages pane (see its header comment).
-    _filesExpandBtn = lv_obj_get_parent(make_button(LV_SYMBOL_UP, _files_bar, WIDTH - kMessagesBtnSize - 4, 4, kMessagesBtnSize,
-                                                     kMessagesBtnSize, _f24, &TabletGui::onFilesExpandClick));
+    // Same strip as the filesystem selector buttons above.
+    _filesExpandBtn = lv_obj_get_parent(make_button(LV_SYMBOL_UP, _files_bar, WIDTH - kFsRowH + 4, 4, kFsRowH - 8, kFsRowH - 8,
+                                                     _f20, &TabletGui::onFilesExpandClick));
     lv_obj_move_foreground(_filesExpandBtn);
 
     _filesOverlay = lv_obj_create(screen);
@@ -1469,6 +1508,12 @@ int TabletGui::buildFiles(lv_obj_t* screen, int y) {
     _filesPanel = make_area(_filesOverlay, panel_margin, panel_top_margin, panel_w, panel_h, _theme.numpad_bg);
     lv_obj_remove_flag(_filesPanel, LV_OBJ_FLAG_SCROLLABLE);
 
+    // Backs the fs-selector/shrink-button row with the same color as the
+    // docked strip's own backdrop (_files_bar, below), rather than
+    // leaving it on the panel's numpad-popup background -- keeps the
+    // buttons looking the same whether docked or expanded.
+    make_area(_filesPanel, 0, 0, panel_w, kExpandTopRowH, _theme.files_bg);
+
     _filesShrinkBtn = lv_obj_get_parent(make_button(LV_SYMBOL_DOWN, _filesPanel, panel_w - kMessagesBtnSize - 8, 8,
                                                      kMessagesBtnSize, kMessagesBtnSize, _f24, &TabletGui::onFilesShrinkClick));
 
@@ -1478,19 +1523,25 @@ int TabletGui::buildFiles(lv_obj_t* screen, int y) {
 }
 
 void TabletGui::expandFiles() {
-    static constexpr int kTopRowH = kMessagesBtnSize + 16;  // clears _filesShrinkBtn
-    int                  panel_w  = lv_obj_get_width(_filesPanel);
-    int                  panel_h  = lv_obj_get_height(_filesPanel);
-    int                  gcode_x  = panel_w / 2;
-    int                  table_h  = panel_h - kTopRowH;
+    int panel_w = lv_obj_get_width(_filesPanel);
+    int panel_h = lv_obj_get_height(_filesPanel);
+    int gcode_x = panel_w / 2;
+    int table_h = panel_h - kExpandTopRowH;
 
     lv_obj_set_parent(_filestable, _filesPanel);
-    lv_obj_set_pos(_filestable, 0, kTopRowH);
+    lv_obj_set_pos(_filestable, 0, kExpandTopRowH);
     lv_obj_set_size(_filestable, gcode_x, table_h);
 
     lv_obj_set_parent(_gcode, _filesPanel);
-    lv_obj_set_pos(_gcode, gcode_x, kTopRowH);
+    lv_obj_set_pos(_gcode, gcode_x, kExpandTopRowH);
     lv_obj_set_size(_gcode, panel_w - gcode_x, table_h);
+
+    // Filesystem switching should stay available while expanded -- same
+    // top strip as _filesShrinkBtn, on its left.
+    lv_obj_set_parent(_fsSdBtn, _filesPanel);
+    lv_obj_set_pos(_fsSdBtn, 8, 8);
+    lv_obj_set_parent(_fsLocalfsBtn, _filesPanel);
+    lv_obj_set_pos(_fsLocalfsBtn, kFsBtnW + 12, 8);
 
     set_flag(_filesExpandBtn, LV_OBJ_FLAG_HIDDEN, true);
     lv_obj_remove_flag(_filesOverlay, LV_OBJ_FLAG_HIDDEN);
@@ -1507,12 +1558,17 @@ void TabletGui::shrinkFiles() {
     static constexpr int gcode_w = WIDTH - gcode_x;
 
     lv_obj_set_parent(_filestable, _files_bar);
-    lv_obj_set_pos(_filestable, 0, 0);
+    lv_obj_set_pos(_filestable, 0, kFsRowH);
     lv_obj_set_size(_filestable, gcode_x, _filesDockH);
 
     lv_obj_set_parent(_gcode, _files_bar);
-    lv_obj_set_pos(_gcode, gcode_x, 0);
+    lv_obj_set_pos(_gcode, gcode_x, kFsRowH);
     lv_obj_set_size(_gcode, gcode_w, _filesDockH);
+
+    lv_obj_set_parent(_fsSdBtn, _files_bar);
+    lv_obj_set_pos(_fsSdBtn, 4, 4);
+    lv_obj_set_parent(_fsLocalfsBtn, _files_bar);
+    lv_obj_set_pos(_fsLocalfsBtn, kFsBtnW + 8, 4);
 
     set_flag(_filesExpandBtn, LV_OBJ_FLAG_HIDDEN, false);
     // See shrinkMessages()'s comment: lv_obj_set_parent() draws the
@@ -1545,9 +1601,8 @@ int TabletGui::buildMessages(lv_obj_t* screen, int y) {
 
     // Pops the docked bar out to a much bigger overlay -- see the header
     // comment on _messagesOverlay.
-    _messagesExpandBtn =
-        lv_obj_get_parent(make_button(LV_SYMBOL_UP, screen, WIDTH - kMessagesBtnSize - 4, y + 4, kMessagesBtnSize,
-                                       kMessagesBtnSize, _f24, &TabletGui::onMessagesExpandClick));
+    _messagesExpandBtn = lv_obj_get_parent(make_button(
+        LV_SYMBOL_UP, screen, WIDTH - kMessagesBtnSize - 4, y + 4, kMessagesBtnSize, kMessagesBtnSize, _f24, &TabletGui::onMessagesExpandClick));
     lv_obj_move_foreground(_messagesExpandBtn);
 
     // ---- Expanded overlay (same shape as the numpad popup: a
@@ -1576,13 +1631,22 @@ int TabletGui::buildMessages(lv_obj_t* screen, int y) {
     static constexpr int panel_top_margin = kRunBarH + 6;
     int                  panel_w          = WIDTH - panel_margin * 2;
     int                  panel_h          = lv_obj_get_height(screen) - panel_top_margin - panel_margin;
-    _messagesPanel = make_area(_messagesOverlay, panel_margin, panel_top_margin, panel_w, panel_h, _theme.numpad_bg);
+    _messagesPanel                        = make_area(_messagesOverlay, panel_margin, panel_top_margin, panel_w, panel_h, _theme.numpad_bg);
     // Same reasoning: a fixed panel, not draggable.
     lv_obj_remove_flag(_messagesPanel, LV_OBJ_FLAG_SCROLLABLE);
 
-    _messagesShrinkBtn =
-        lv_obj_get_parent(make_button(LV_SYMBOL_DOWN, _messagesPanel, panel_w - kMessagesBtnSize - 8, 8, kMessagesBtnSize,
-                                       kMessagesBtnSize, _f24, &TabletGui::onMessagesShrinkClick));
+    // Same strip color as the files panel's top row (see buildFiles()),
+    // for a consistent look between the two popups.
+    make_area(_messagesPanel, 0, 0, panel_w, kExpandTopRowH, _theme.files_bg);
+
+    _messagesShrinkBtn = lv_obj_get_parent(make_button(LV_SYMBOL_DOWN,
+                                                       _messagesPanel,
+                                                       panel_w - kMessagesBtnSize - 8,
+                                                       8,
+                                                       kMessagesBtnSize,
+                                                       kMessagesBtnSize,
+                                                       _f24,
+                                                       &TabletGui::onMessagesShrinkClick));
 
     lv_obj_add_flag(_messagesOverlay, LV_OBJ_FLAG_HIDDEN);
 
@@ -1590,12 +1654,11 @@ int TabletGui::buildMessages(lv_obj_t* screen, int y) {
 }
 
 void TabletGui::expandMessages() {
-    static constexpr int kTopRowH = kMessagesBtnSize + 16;  // clears _messagesShrinkBtn
-    int                  panel_w  = lv_obj_get_width(_messagesPanel);
-    int                  panel_h  = lv_obj_get_height(_messagesPanel);
+    int panel_w = lv_obj_get_width(_messagesPanel);
+    int panel_h = lv_obj_get_height(_messagesPanel);
     lv_obj_set_parent(_messages, _messagesPanel);
-    lv_obj_set_pos(_messages, 0, kTopRowH);
-    lv_obj_set_size(_messages, panel_w, panel_h - kTopRowH);
+    lv_obj_set_pos(_messages, 0, kExpandTopRowH);
+    lv_obj_set_size(_messages, panel_w, panel_h - kExpandTopRowH);
     set_flag(_messagesExpandBtn, LV_OBJ_FLAG_HIDDEN, true);
     lv_obj_remove_flag(_messagesOverlay, LV_OBJ_FLAG_HIDDEN);
 }
