@@ -63,6 +63,10 @@ private:
     GrblParser         _grbl { *this };
     FluidNCJsonParser   _json { *this };
     ToolpathDisplayer   _toolpathDisplayer;
+    // Kept for expandMessages()/shrinkMessages(), which reparent
+    // _messages between its docked spot (a child of _screen) and the
+    // expanded overlay's panel.
+    lv_obj_t* _screen = nullptr;
 
     // ---- build() sections, run in this order (see build()'s body) ----
     // Each section that stacks vertically above the next (run bar -> DRO
@@ -218,6 +222,10 @@ private:
 
     static constexpr int WIDTH  = 800;
     static constexpr int HEIGHT = 480;
+    // Shared with buildMessages(), so the expanded messages overlay's top
+    // edge can clear the run bar (and its Start/Stop buttons) exactly,
+    // rather than duplicating the number.
+    static constexpr int kRunBarH = 70;
 
     // ---- Widget-building helpers (gui.py's make_area/basic_button/etc.) ----
     lv_obj_t* make_area(lv_obj_t* parent, int x, int y, int w, int h, lv_color_t color);
@@ -307,6 +315,27 @@ private:
     // comment for why this replaces the whole textarea text on each
     // call instead of appending to it.
     std::deque<std::string> _messageLines;
+
+    // The docked messages bar is deliberately short -- the last few
+    // lines are usually enough -- but a button in its own top-right
+    // corner pops it out to a much bigger overlay (similar look to the
+    // numpad popup: a transparent full-screen catcher plus an opaque
+    // panel) for the occasional times more history is wanted. _messages
+    // itself is reparented between the docked bar and the overlay's
+    // panel rather than duplicated, so there's only ever one copy of the
+    // message text to keep in sync.
+    lv_obj_t*            _messagesExpandBtn = nullptr;
+    lv_obj_t*            _messagesOverlay   = nullptr;
+    lv_obj_t*            _messagesPanel     = nullptr;
+    lv_obj_t*            _messagesShrinkBtn = nullptr;
+    int                  _messagesDockY     = 0;
+    int                  _messagesDockH     = 0;
+    static constexpr int kMessagesBtnSize   = 48;
+    void        expandMessages();
+    void        shrinkMessages();
+    static void onMessagesExpandClick(lv_event_t* e);
+    static void onMessagesShrinkClick(lv_event_t* e);
+
     lv_obj_t* _filestable = nullptr;
     lv_obj_t* _gcode      = nullptr;
     // Row currently highlighted red in _gcode (a sub-file reference that

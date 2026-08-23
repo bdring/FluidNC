@@ -1258,7 +1258,8 @@ bool TabletGui::handleLine(const std::string& line) {
 // ============================================================================
 
 void TabletGui::build(lv_obj_t* screen) {
-    _theme = makeDarkTheme();
+    _theme  = makeDarkTheme();
+    _screen = screen;
 
     lv_obj_set_scrollbar_mode(screen, LV_SCROLLBAR_MODE_OFF);
     lv_obj_set_style_bg_opa(screen, 0, 0);
@@ -1275,8 +1276,7 @@ void TabletGui::build(lv_obj_t* screen) {
 }
 
 int TabletGui::buildRunBar(lv_obj_t* screen, int y) {
-    static constexpr int run_bar_h = 70;
-    _run_area                       = make_area(screen, 0, y, WIDTH, run_bar_h, _theme.run_bg);
+    _run_area = make_area(screen, 0, y, WIDTH, kRunBarH, _theme.run_bg);
 
     _btnStart = basic_button(_run_area, 238, 11, 160, 50, _f28);
     lv_obj_set_style_bg_color(_btnStart, _theme.disabled_bg, 0);
@@ -1300,7 +1300,7 @@ int TabletGui::buildRunBar(lv_obj_t* screen, int y) {
     _state_name = make_label(_run_area, 10, 10, 220, 50, "N/C", _f28);
     _runtime    = make_label(_run_area, 579, 10, 92, 50, "0:00", _f28);
 
-    return y + run_bar_h;
+    return y + kRunBarH;
 }
 
 int TabletGui::buildDroBar(lv_obj_t* screen, int y) {
@@ -1400,7 +1400,7 @@ int TabletGui::buildJogBar(lv_obj_t* screen, int y) {
 
 int TabletGui::buildFiles(lv_obj_t* screen, int y) {
     // ---- Files / GCode preview (files_overlay) ----
-    static constexpr int files_bar_h = 400;
+    static constexpr int files_bar_h = 380;
     _files_bar                       = make_area(screen, 0, y, WIDTH, files_bar_h, _theme.files_bg);
 
     static constexpr int gcode_x = WIDTH / 2;
@@ -1458,8 +1458,87 @@ int TabletGui::buildMessages(lv_obj_t* screen, int y) {
     // Takes whatever's left below everything else built so far.
     int message_bar_h = lv_obj_get_height(screen) - y;
     _messages         = make_message_box(screen, "Messages", 0, y, WIDTH, message_bar_h, _f18);
+    _messagesDockY    = y;
+    _messagesDockH    = message_bar_h;
+
+    // Pops the docked bar out to a much bigger overlay -- see the header
+    // comment on _messagesOverlay.
+    _messagesExpandBtn =
+        lv_obj_get_parent(make_button(LV_SYMBOL_UP, screen, WIDTH - kMessagesBtnSize - 4, y + 4, kMessagesBtnSize,
+                                       kMessagesBtnSize, _f24, &TabletGui::onMessagesExpandClick));
+    lv_obj_move_foreground(_messagesExpandBtn);
+
+    // ---- Expanded overlay (same shape as the numpad popup: a
+    // transparent full-screen catcher plus an opaque panel) ----
+    _messagesOverlay = lv_obj_create(screen);
+    lv_obj_set_pos(_messagesOverlay, 0, 0);
+    lv_obj_set_size(_messagesOverlay, WIDTH, lv_obj_get_height(screen));
+    lv_obj_set_style_bg_opa(_messagesOverlay, 0, 0);
+    lv_obj_set_style_border_width(_messagesOverlay, 0, 0);
+    lv_obj_set_scrollbar_mode(_messagesOverlay, LV_SCROLLBAR_MODE_OFF);
+    // lv_obj_create() is scrollable (i.e. draggable) by default; this is
+    // a fixed backdrop, not something a touch-drag should be able to pan.
+    lv_obj_remove_flag(_messagesOverlay, LV_OBJ_FLAG_SCROLLABLE);
+    // lv_obj_create() is also clickable by default, which would make this
+    // full-screen (if transparent) backdrop swallow touches everywhere,
+    // including over the run bar's Start/Stop/menu -- nothing dismisses
+    // the popup by tapping the backdrop (only _messagesShrinkBtn does),
+    // so it doesn't need to intercept clicks at all.
+    lv_obj_remove_flag(_messagesOverlay, LV_OBJ_FLAG_CLICKABLE);
+
+    // Top margin clears the whole run bar (Start/Stop/menu), not just the
+    // usual side/bottom margin -- Stop in particular needs to stay
+    // reachable at all times, since it's the one control that should
+    // never be covered up.
+    static constexpr int panel_margin     = 30;
+    static constexpr int panel_top_margin = kRunBarH + 6;
+    int                  panel_w          = WIDTH - panel_margin * 2;
+    int                  panel_h          = lv_obj_get_height(screen) - panel_top_margin - panel_margin;
+    _messagesPanel = make_area(_messagesOverlay, panel_margin, panel_top_margin, panel_w, panel_h, _theme.numpad_bg);
+    // Same reasoning: a fixed panel, not draggable.
+    lv_obj_remove_flag(_messagesPanel, LV_OBJ_FLAG_SCROLLABLE);
+
+    _messagesShrinkBtn =
+        lv_obj_get_parent(make_button(LV_SYMBOL_DOWN, _messagesPanel, panel_w - kMessagesBtnSize - 8, 8, kMessagesBtnSize,
+                                       kMessagesBtnSize, _f24, &TabletGui::onMessagesShrinkClick));
+
+    lv_obj_add_flag(_messagesOverlay, LV_OBJ_FLAG_HIDDEN);
 
     return y + message_bar_h;
+}
+
+void TabletGui::expandMessages() {
+    static constexpr int kTopRowH = kMessagesBtnSize + 16;  // clears _messagesShrinkBtn
+    int                  panel_w  = lv_obj_get_width(_messagesPanel);
+    int                  panel_h  = lv_obj_get_height(_messagesPanel);
+    lv_obj_set_parent(_messages, _messagesPanel);
+    lv_obj_set_pos(_messages, 0, kTopRowH);
+    lv_obj_set_size(_messages, panel_w, panel_h - kTopRowH);
+    set_flag(_messagesExpandBtn, LV_OBJ_FLAG_HIDDEN, true);
+    lv_obj_remove_flag(_messagesOverlay, LV_OBJ_FLAG_HIDDEN);
+}
+
+void TabletGui::shrinkMessages() {
+    lv_obj_set_parent(_messages, _screen);
+    lv_obj_set_pos(_messages, 0, _messagesDockY);
+    lv_obj_set_size(_messages, WIDTH, _messagesDockH);
+    set_flag(_messagesExpandBtn, LV_OBJ_FLAG_HIDDEN, false);
+    // lv_obj_set_parent() re-adds _messages as _screen's newest child,
+    // which draws on top of everything else -- including
+    // _messagesExpandBtn, which overlaps _messages' own docked rectangle
+    // (it sits in that rectangle's top-right corner). Without this, the
+    // button becomes permanently hidden behind _messages after the first
+    // expand/shrink round trip.
+    lv_obj_move_foreground(_messagesExpandBtn);
+    lv_obj_add_flag(_messagesOverlay, LV_OBJ_FLAG_HIDDEN);
+}
+
+void TabletGui::onMessagesExpandClick(lv_event_t* e) {
+    static_cast<TabletGui*>(lv_event_get_user_data(e))->expandMessages();
+}
+
+void TabletGui::onMessagesShrinkClick(lv_event_t* e) {
+    static_cast<TabletGui*>(lv_event_get_user_data(e))->shrinkMessages();
 }
 
 void TabletGui::buildNumpad(lv_obj_t* screen) {
