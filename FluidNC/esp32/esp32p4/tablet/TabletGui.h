@@ -72,17 +72,10 @@ private:
     // hardcoding where the previous one's bottom edge happens to be.
     int  buildRunBar(lv_obj_t* screen, int y);
     int  buildDroBar(lv_obj_t* screen, int y);
-    void buildJogOverlay(lv_obj_t* screen, int y);
-    void buildMessagesAndFiles();  // within _jog_overlay, already built by buildJogOverlay()
-    // Layout handed from buildJogOverlay() to buildMessagesAndFiles() --
-    // NOT read back via lv_obj_get_y()/lv_obj_get_height() on the objects
-    // buildJogOverlay() just created: those report LVGL's *computed*
-    // coords, which are only populated by a layout pass that hasn't run
-    // yet at this point (build() doesn't call lv_obj_update_layout()
-    // until finishStartup(), at the very end) -- they'd all still read
-    // back as 0 here.
-    int _jogOverlayH  = 0;
-    int _belowJogGridY = 0;
+    int  buildJogBar(lv_obj_t* screen, int y);
+    int  buildToolpath(lv_obj_t* screen, int y);
+    int  buildMessages(lv_obj_t* screen, int y);
+    int  buildFiles(lv_obj_t* screen, int y);
     void buildNumpad(lv_obj_t* screen);
     void finishStartup(lv_obj_t* screen);
 
@@ -281,31 +274,13 @@ private:
     std::vector<DRO*>     _dros;
     static void onToggleUnits(lv_event_t* e);
 
-    // ---- Overlays ----
-    // _jog_overlay (the jog grid, DRO row, messages pane, and toolpath
-    // visualizer) is always visible. _messages and _files_overlay are
-    // BOTH always visible too, permanently stacked within the messages
-    // pane's rectangle (see build()) -- there's no more hidden/shown
-    // overlay switching, just a size split between the two that toggles
-    // between "mostly messages" and "mostly files" when _messages itself
-    // is tapped (see onMessagesClicked()/applyMessagesFilesSplit()).
-    lv_obj_t* _jog_overlay   = nullptr;
-    lv_obj_t* _files_overlay = nullptr;
-    // The messages pane's rectangle (fixed; only the split between
-    // _messages and _files_overlay within it changes).
-    int  _messagesRegionY = 0;
-    int  _messagesRegionH = 0;
-    int  _messagesLargeH  = 0;  // _messages' height when it has the larger share
-    int  _messagesSmallH  = 0;  // _messages' height when _files_overlay has the larger share
-    bool _filesExpanded   = false;
-    void        applyMessagesFilesSplit();
-    static void onMessagesClicked(lv_event_t* e);
+    // ---- Files ----
+    lv_obj_t* _files_bar = nullptr;
 
     // ---- Zeroing row ----
     static void onZeroButton(lv_event_t* e);
 
     // ---- Jog grid ----
-    lv_obj_t* _jog_grid     = nullptr;
     lv_obj_t* _distance_mode = nullptr;
     lv_obj_t* _wcs           = nullptr;
     lv_obj_t* _jog_distance  = nullptr;

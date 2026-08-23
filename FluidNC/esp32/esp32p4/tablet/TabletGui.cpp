@@ -259,22 +259,6 @@ void TabletGui::add_message(const std::string& line) {
     lv_textarea_set_cursor_pos(_messages, LV_TEXTAREA_CURSOR_LAST);
 }
 
-void TabletGui::applyMessagesFilesSplit() {
-    int messagesH = _filesExpanded ? _messagesSmallH : _messagesLargeH;
-    int filesH    = _messagesRegionH - messagesH;
-    lv_obj_set_height(_messages, messagesH);
-    lv_obj_set_pos(_files_overlay, 0, _messagesRegionY + messagesH);
-    lv_obj_set_size(_files_overlay, WIDTH, filesH);
-    lv_obj_set_size(_filestable, WIDTH / 2, filesH);
-    lv_obj_set_size(_gcode, WIDTH - WIDTH / 2, filesH);
-}
-
-void TabletGui::onMessagesClicked(lv_event_t* e) {
-    auto* self          = static_cast<TabletGui*>(lv_event_get_user_data(e));
-    self->_filesExpanded = !self->_filesExpanded;
-    self->applyMessagesFilesSplit();
-}
-
 // ============================================================================
 // Output
 // ============================================================================
@@ -1282,8 +1266,10 @@ void TabletGui::build(lv_obj_t* screen) {
     int y = 0;
     y     = buildRunBar(screen, y);
     y     = buildDroBar(screen, y);
-    buildJogOverlay(screen, y);
-    buildMessagesAndFiles();
+    y     = buildJogBar(screen, y);
+    y     = buildFiles(screen, y);
+    y     = buildToolpath(screen, y);
+    y     = buildMessages(screen, y);
     buildNumpad(screen);
     finishStartup(screen);
 }
@@ -1333,9 +1319,8 @@ int TabletGui::buildDroBar(lv_obj_t* screen, int y) {
     int dro_width  = 140;
     int dro_start  = 96;
 
-    int         n_axis    = 4;
-    std::string axes      = n_axis == 4 ? "XYZA" : "XYZ";
-    int         dro_pitch = (WIDTH - dro_start) / n_axis;
+    int n_axis    = 4;
+    int dro_pitch = (WIDTH - dro_start) / n_axis;
 
     for (const char& axis : std::string("XYZA")) {
         _dros.push_back(new DRO(*this, _dro_area, axis, dro_start, dro_top, dro_width, dro_height));
@@ -1345,28 +1330,12 @@ int TabletGui::buildDroBar(lv_obj_t* screen, int y) {
     return y + dro_bar_h;
 }
 
-void TabletGui::buildJogOverlay(lv_obj_t* screen, int overlay_y) {
-    // ---- Overlay ----
-    // jog_overlay_h reaches all the way to the bottom of the physical
-    // screen instead of stopping at the original 800x480 pixel-exact
-    // port's bottom edge, so the messages box below the jog grid (and the
-    // toolpath visualizer below that) can grow into what would otherwise
-    // be blank space now that the panel isn't rotated to landscape.
-    // _files_overlay is created in buildMessagesAndFiles(), once the
-    // messages pane's rectangle is known -- it's a child of _jog_overlay
-    // sized to just that rectangle, not a full-screen sibling, so the jog
-    // controls and toolpath visualizer stay visible alongside it (see
-    // applyMessagesFilesSplit()).
-    int jog_overlay_h = lv_obj_get_height(screen) - overlay_y;
-    _jog_overlay      = make_area(screen, 0, overlay_y, WIDTH, jog_overlay_h, _theme.jog_bg);
-    _jogOverlayH      = jog_overlay_h;
-
 #if 0
     // ---- Zeroing row (zeroing_h is 0 in the Python original -- kept for
     // fidelity, it's an invisible/collapsed row) ----
     static constexpr int zeroing_y     = 0;
     static constexpr int zeroing_h     = 0;
-    lv_obj_t*            zeroing_area  = make_area(_jog_overlay, 0, zeroing_y, WIDTH, zeroing_h, _theme.zeroing_bg);
+    lv_obj_t*            zeroing_area  = make_area(_jog_bar, 0, zeroing_y, WIDTH, zeroing_h, _theme.zeroing_bg);
     static const int32_t zeroingCols[] = { 84, 78, 80, 78, 80, 78, 80, 72, 72, LV_GRID_TEMPLATE_LAST };
     static const int32_t zeroingRows[] = { 45, LV_GRID_TEMPLATE_LAST };
     lv_obj_set_grid_dsc_array(zeroing_area, zeroingCols, zeroingRows);
@@ -1385,11 +1354,12 @@ void TabletGui::buildJogOverlay(lv_obj_t* screen, int overlay_y) {
     static constexpr int homing_y = zeroing_y + zeroing_h;
     static constexpr int homing_h = 0;
 #endif
-    // ---- Jog grid ----
-    static constexpr int jog_grid_y = 0;
-    static constexpr int jog_grid_h = 172;
-    _jog_grid                       = make_area(_jog_overlay, 0, jog_grid_y, WIDTH, jog_grid_h, _theme.jog_bg);
-    _belowJogGridY                  = jog_grid_y + jog_grid_h;
+
+int TabletGui::buildJogBar(lv_obj_t* screen, int y) {
+    static constexpr int jog_bar_h = 172;
+
+    auto jog_grid = make_area(screen, 0, y, WIDTH, jog_bar_h, _theme.jog_bg);
+
     static const int32_t jog_w      = 88;  // was 118
     static const int32_t selector_w = 110;
     static const int32_t distance_w = 60;
@@ -1397,67 +1367,47 @@ void TabletGui::buildJogOverlay(lv_obj_t* screen, int overlay_y) {
                                         distance_w, distance_w, distance_w, distance_w, LV_GRID_TEMPLATE_LAST };
     static const int32_t jog_h      = 53;
     static const int32_t jogRows[]  = { jog_h, jog_h, jog_h, LV_GRID_TEMPLATE_LAST };
-    lv_obj_set_grid_dsc_array(_jog_grid, jogCols, jogRows);
-    lv_obj_set_style_pad_all(_jog_grid, 3, 0);
-    lv_obj_set_style_pad_row(_jog_grid, 4, 0);
-    lv_obj_set_style_bg_opa(_jog_grid, 0, 0);
-    lv_obj_set_style_border_width(_jog_grid, 0, 0);
+    lv_obj_set_grid_dsc_array(jog_grid, jogCols, jogRows);
+    lv_obj_set_style_pad_all(jog_grid, 3, 0);
+    lv_obj_set_style_pad_row(jog_grid, 4, 0);
+    lv_obj_set_style_border_width(jog_grid, 0, 0);
 
-    make_grid_button("Y+", _jog_grid, 1, 0, &TabletGui::onJogButton);
-    make_grid_button("Z+", _jog_grid, 3, 0, &TabletGui::onJogButton);
-    make_grid_button("X-", _jog_grid, 0, 1, &TabletGui::onJogButton);
-    make_grid_button("X+", _jog_grid, 2, 1, &TabletGui::onJogButton);
-    make_grid_button("Y-", _jog_grid, 1, 2, &TabletGui::onJogButton);
-    make_grid_button("Z-", _jog_grid, 3, 2, &TabletGui::onJogButton);
+    make_grid_button("Y+", jog_grid, 1, 0, &TabletGui::onJogButton);
+    make_grid_button("Z+", jog_grid, 3, 0, &TabletGui::onJogButton);
+    make_grid_button("X-", jog_grid, 0, 1, &TabletGui::onJogButton);
+    make_grid_button("X+", jog_grid, 2, 1, &TabletGui::onJogButton);
+    make_grid_button("Y-", jog_grid, 1, 2, &TabletGui::onJogButton);
+    make_grid_button("Z-", jog_grid, 3, 2, &TabletGui::onJogButton);
 
     for (int i = 0; i < 3; i++) {
         for (int j = 0; j < 4; j++) {
-            lv_obj_t* btn = make_grid_button(jog_increments[i][j + 1], _jog_grid, j + 5, i, &TabletGui::onIncButton);
+            lv_obj_t* btn = make_grid_button(jog_increments[i][j + 1], jog_grid, j + 5, i, &TabletGui::onIncButton);
             lv_obj_set_style_text_font(lv_obj_get_child(btn, 0), _f24, 0);
             _jog_buttons[i][j] = btn;
         }
     }
 
-    _distance_mode = make_grid_button("G90", _jog_grid, 0, 2);
+    _distance_mode = make_grid_button("G90", jog_grid, 0, 2);
 
-    //    make_grid_button(LV_SYMBOL_HOME, _jog_grid, 1, 1, &TabletGui::onHomeAll);
+    //    make_grid_button(LV_SYMBOL_HOME, jog_grid, 1, 1, &TabletGui::onHomeAll);
 
-    _jog_distance = make_dropdown(_jog_grid, 394, 69, 110, 44, mm_options, _f24, true);
+    _jog_distance = make_dropdown(jog_grid, 394, 69, 110, 44, mm_options, _f24, true);
     lv_dropdown_set_dir(_jog_distance, LV_DIR_RIGHT);
     lv_obj_set_grid_cell(_jog_distance, LV_GRID_ALIGN_STRETCH, 4, 1, LV_GRID_ALIGN_STRETCH, 1, 1);
+
+    return y + jog_bar_h;
 }
 
-void TabletGui::buildMessagesAndFiles() {
-    // ---- Messages / toolpath visualizer (the space below the jog grid,
-    // split in half vertically: messages on top, the loaded file's
-    // toolpath preview below) ----
-    int message_y   = _belowJogGridY;
-    int remaining_h = _jogOverlayH - message_y;
-    int message_h     = remaining_h / 2;
-    int toolpath_y    = message_y + message_h;
-    int toolpath_h    = remaining_h - message_h;
-    _messages = make_message_box(_jog_overlay, "Messages", 0, message_y, WIDTH, message_h, _f18);
-    lv_obj_add_event_cb(_messages, &TabletGui::onMessagesClicked, LV_EVENT_CLICKED, this);
-    _messagesRegionY = message_y;
-    _messagesRegionH = message_h;
-    _messagesLargeH  = message_h * 8 / 10;
-    _messagesSmallH  = message_h - _messagesLargeH;
-    _toolpathDisplayer.build(_jog_overlay, 0, toolpath_y, WIDTH, toolpath_h);
-
+int TabletGui::buildFiles(lv_obj_t* screen, int y) {
     // ---- Files / GCode preview (files_overlay) ----
-    // A child of _jog_overlay, permanently occupying the rest of the
-    // messages pane's rectangle below _messages -- see
-    // applyMessagesFilesSplit(), called once below once _filestable/
-    // _gcode exist, and again from onMessagesClicked().
-    int files_overlay_y = message_y + _messagesLargeH;
-    int files_overlay_h = message_h - _messagesLargeH;
-    _files_overlay       = make_area(_jog_overlay, 0, files_overlay_y, WIDTH, files_overlay_h, _theme.files_bg);
+    static constexpr int files_bar_h = 400;
+    _files_bar                       = make_area(screen, 0, y, WIDTH, files_bar_h, _theme.files_bg);
 
     static constexpr int gcode_x = WIDTH / 2;
     static constexpr int gcode_w = WIDTH - gcode_x;
 
-    _filestable = lv_table_create(_files_overlay);
-    lv_obj_set_size(_filestable, WIDTH / 2, files_overlay_h);
+    _filestable = lv_table_create(_files_bar);
+    lv_obj_set_size(_filestable, WIDTH / 2, files_bar_h);
     lv_table_set_column_width(_filestable, 0, 42);
     lv_table_set_column_width(_filestable, 1, 230);
     lv_table_set_column_width(_filestable, 2, 130);
@@ -1474,9 +1424,9 @@ void TabletGui::buildMessagesAndFiles() {
     lv_obj_add_event_cb(_filestable, &TabletGui::onFilesTableChanged, LV_EVENT_VALUE_CHANGED, this);
     lv_table_set_cell_value(_filestable, 0, 0, ("Files in " + _dirName).c_str());
 
-    _gcode = lv_table_create(_files_overlay);
+    _gcode = lv_table_create(_files_bar);
     lv_obj_set_pos(_gcode, gcode_x, 0);
-    lv_obj_set_size(_gcode, gcode_w, files_overlay_h);
+    lv_obj_set_size(_gcode, gcode_w, files_bar_h);
     lv_table_set_column_count(_gcode, 2);
     lv_table_set_column_width(_gcode, 0, 80);
     lv_table_set_column_width(_gcode, 1, gcode_w - 80);
@@ -1495,7 +1445,21 @@ void TabletGui::buildMessagesAndFiles() {
     lv_obj_add_flag(_gcode, LV_OBJ_FLAG_SEND_DRAW_TASK_EVENTS);
     lv_obj_add_event_cb(_gcode, &TabletGui::onGcodeCellDraw, LV_EVENT_DRAW_TASK_ADDED, this);
 
-    applyMessagesFilesSplit();
+    return y + files_bar_h;
+}
+
+int TabletGui::buildToolpath(lv_obj_t* screen, int y) {
+    static constexpr int toolpath_bar_h = 450;
+    _toolpathDisplayer.build(screen, 0, y, WIDTH, toolpath_bar_h);
+    return y + toolpath_bar_h;
+}
+
+int TabletGui::buildMessages(lv_obj_t* screen, int y) {
+    // Takes whatever's left below everything else built so far.
+    int message_bar_h = lv_obj_get_height(screen) - y;
+    _messages         = make_message_box(screen, "Messages", 0, y, WIDTH, message_bar_h, _f18);
+
+    return y + message_bar_h;
 }
 
 void TabletGui::buildNumpad(lv_obj_t* screen) {
