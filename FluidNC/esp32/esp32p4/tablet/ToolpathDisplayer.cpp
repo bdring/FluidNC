@@ -51,8 +51,8 @@ void ToolpathDisplayer::build(lv_obj_t* parent, int x, int y, int w, int h) {
     lv_obj_add_flag(_toolMarker, LV_OBJ_FLAG_HIDDEN);  // shown once a real position arrives -- see moveTool()
 
     // ---- Elevator (Z position indicator) -- see the header comment ----
-    static constexpr int32_t kElevatorWidth       = 16;
-    static constexpr int32_t kElevatorMarginRight = 4;
+    static constexpr int32_t kElevatorWidth        = 16;
+    static constexpr int32_t kElevatorMarginRight  = 4;
     static constexpr int32_t kElevatorMarginBottom = 4;
     static constexpr int32_t kCarHeight            = 16;
     static constexpr int32_t kCarOverhang          = 6;  // wider than the track so it stands out
@@ -78,8 +78,8 @@ void ToolpathDisplayer::build(lv_obj_t* parent, int x, int y, int w, int h) {
     // The bbox label is its own column now (see above), not stacked above
     // this one, so the shaft can use the canvas's near-full height.
     static constexpr int32_t kElevatorMarginTop = 4;
-    _elevatorAvailTop                            = kElevatorMarginTop;
-    _elevatorAvailHeight                         = _canvasH - kElevatorMarginBottom - _elevatorAvailTop;
+    _elevatorAvailTop                           = kElevatorMarginTop;
+    _elevatorAvailHeight                        = _canvasH - kElevatorMarginBottom - _elevatorAvailTop;
 
     _elevatorTrack = lv_obj_create(_canvas);
     lv_obj_remove_style_all(_elevatorTrack);
@@ -119,7 +119,7 @@ void ToolpathDisplayer::build(lv_obj_t* parent, int x, int y, int w, int h) {
     // positioned relative to it (lv_obj_align_to()) in positionElevator()
     // rather than by hand, since its width changes with the text.
     _lowestZLabel = lv_label_create(_canvas);
-    lv_obj_set_style_text_font(_lowestZLabel, &lv_font_montserrat_14, 0);
+    lv_obj_set_style_text_font(_lowestZLabel, &lv_font_montserrat_24, 0);
     lv_obj_set_style_text_color(_lowestZLabel, lv_palette_darken(LV_PALETTE_ORANGE, 2), 0);
     lv_obj_add_flag(_lowestZLabel, LV_OBJ_FLAG_HIDDEN);
 
