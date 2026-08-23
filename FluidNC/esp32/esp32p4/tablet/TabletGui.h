@@ -346,6 +346,23 @@ private:
     void clearGcodeHighlight();
     static void onGcodeCellDraw(lv_event_t* e);
 
+    // Same expand-to-overlay pattern as the messages pane (see its header
+    // comment) -- _filestable/_gcode are reparented between _files_bar
+    // and _filesPanel rather than duplicated. Unlike _messages (a direct
+    // child of _screen, needing its absolute Y restored on shrink), these
+    // two are children of _files_bar itself, so only their docked height
+    // needs remembering -- their relative x positions (0 and gcode_x)
+    // are already correct once they're back in _files_bar.
+    lv_obj_t* _filesExpandBtn = nullptr;
+    lv_obj_t* _filesOverlay   = nullptr;
+    lv_obj_t* _filesPanel     = nullptr;
+    lv_obj_t* _filesShrinkBtn = nullptr;
+    int       _filesDockH     = 0;
+    void        expandFiles();
+    void        shrinkFiles();
+    static void onFilesExpandClick(lv_event_t* e);
+    static void onFilesShrinkClick(lv_event_t* e);
+
     std::string  _dirName  = "/sd";
     int          _dirLevel = 0;
     std::string  _loadedFile;

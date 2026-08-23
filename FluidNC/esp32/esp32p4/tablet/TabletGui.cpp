@@ -1402,6 +1402,7 @@ int TabletGui::buildFiles(lv_obj_t* screen, int y) {
     // ---- Files / GCode preview (files_overlay) ----
     static constexpr int files_bar_h = 380;
     _files_bar                       = make_area(screen, 0, y, WIDTH, files_bar_h, _theme.files_bg);
+    _filesDockH                      = files_bar_h;
 
     static constexpr int gcode_x = WIDTH / 2;
     static constexpr int gcode_w = WIDTH - gcode_x;
@@ -1445,7 +1446,88 @@ int TabletGui::buildFiles(lv_obj_t* screen, int y) {
     lv_obj_add_flag(_gcode, LV_OBJ_FLAG_SEND_DRAW_TASK_EVENTS);
     lv_obj_add_event_cb(_gcode, &TabletGui::onGcodeCellDraw, LV_EVENT_DRAW_TASK_ADDED, this);
 
+    // Pops the docked bar out to a much bigger overlay -- same pattern as
+    // the messages pane (see its header comment).
+    _filesExpandBtn = lv_obj_get_parent(make_button(LV_SYMBOL_UP, _files_bar, WIDTH - kMessagesBtnSize - 4, 4, kMessagesBtnSize,
+                                                     kMessagesBtnSize, _f24, &TabletGui::onFilesExpandClick));
+    lv_obj_move_foreground(_filesExpandBtn);
+
+    _filesOverlay = lv_obj_create(screen);
+    lv_obj_set_pos(_filesOverlay, 0, 0);
+    lv_obj_set_size(_filesOverlay, WIDTH, lv_obj_get_height(screen));
+    lv_obj_set_style_bg_opa(_filesOverlay, 0, 0);
+    lv_obj_set_style_border_width(_filesOverlay, 0, 0);
+    lv_obj_set_scrollbar_mode(_filesOverlay, LV_SCROLLBAR_MODE_OFF);
+    // See buildMessages()'s comments on _messagesOverlay for both of these.
+    lv_obj_remove_flag(_filesOverlay, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_remove_flag(_filesOverlay, LV_OBJ_FLAG_CLICKABLE);
+
+    static constexpr int panel_margin     = 30;
+    static constexpr int panel_top_margin = kRunBarH + 6;
+    int                  panel_w          = WIDTH - panel_margin * 2;
+    int                  panel_h          = lv_obj_get_height(screen) - panel_top_margin - panel_margin;
+    _filesPanel = make_area(_filesOverlay, panel_margin, panel_top_margin, panel_w, panel_h, _theme.numpad_bg);
+    lv_obj_remove_flag(_filesPanel, LV_OBJ_FLAG_SCROLLABLE);
+
+    _filesShrinkBtn = lv_obj_get_parent(make_button(LV_SYMBOL_DOWN, _filesPanel, panel_w - kMessagesBtnSize - 8, 8,
+                                                     kMessagesBtnSize, kMessagesBtnSize, _f24, &TabletGui::onFilesShrinkClick));
+
+    lv_obj_add_flag(_filesOverlay, LV_OBJ_FLAG_HIDDEN);
+
     return y + files_bar_h;
+}
+
+void TabletGui::expandFiles() {
+    static constexpr int kTopRowH = kMessagesBtnSize + 16;  // clears _filesShrinkBtn
+    int                  panel_w  = lv_obj_get_width(_filesPanel);
+    int                  panel_h  = lv_obj_get_height(_filesPanel);
+    int                  gcode_x  = panel_w / 2;
+    int                  table_h  = panel_h - kTopRowH;
+
+    lv_obj_set_parent(_filestable, _filesPanel);
+    lv_obj_set_pos(_filestable, 0, kTopRowH);
+    lv_obj_set_size(_filestable, gcode_x, table_h);
+
+    lv_obj_set_parent(_gcode, _filesPanel);
+    lv_obj_set_pos(_gcode, gcode_x, kTopRowH);
+    lv_obj_set_size(_gcode, panel_w - gcode_x, table_h);
+
+    set_flag(_filesExpandBtn, LV_OBJ_FLAG_HIDDEN, true);
+    lv_obj_remove_flag(_filesOverlay, LV_OBJ_FLAG_HIDDEN);
+    // _filesOverlay is built (in buildFiles()) before the toolpath canvas
+    // and _messagesOverlay, both later (and thus, by default z-order,
+    // drawn on top) siblings -- raise it explicitly on every show rather
+    // than relying on build order, so the toolpath doesn't show through
+    // its lower portion.
+    lv_obj_move_foreground(_filesOverlay);
+}
+
+void TabletGui::shrinkFiles() {
+    static constexpr int gcode_x = WIDTH / 2;
+    static constexpr int gcode_w = WIDTH - gcode_x;
+
+    lv_obj_set_parent(_filestable, _files_bar);
+    lv_obj_set_pos(_filestable, 0, 0);
+    lv_obj_set_size(_filestable, gcode_x, _filesDockH);
+
+    lv_obj_set_parent(_gcode, _files_bar);
+    lv_obj_set_pos(_gcode, gcode_x, 0);
+    lv_obj_set_size(_gcode, gcode_w, _filesDockH);
+
+    set_flag(_filesExpandBtn, LV_OBJ_FLAG_HIDDEN, false);
+    // See shrinkMessages()'s comment: lv_obj_set_parent() draws the
+    // reparented object on top of its new parent's other children,
+    // which would otherwise cover _filesExpandBtn again.
+    lv_obj_move_foreground(_filesExpandBtn);
+    lv_obj_add_flag(_filesOverlay, LV_OBJ_FLAG_HIDDEN);
+}
+
+void TabletGui::onFilesExpandClick(lv_event_t* e) {
+    static_cast<TabletGui*>(lv_event_get_user_data(e))->expandFiles();
+}
+
+void TabletGui::onFilesShrinkClick(lv_event_t* e) {
+    static_cast<TabletGui*>(lv_event_get_user_data(e))->shrinkFiles();
 }
 
 int TabletGui::buildToolpath(lv_obj_t* screen, int y) {
