@@ -576,17 +576,17 @@ private:
     // the clicked button internally): OK appends a trailing space and
     // switches back to GCode mode, the keyboard icon just switches back
     // without adding anything.
-    // Indices 0-3 are the axes row (X Y Z A); 4-11 are the params row
-    // (F I J K R S P L) -- see buildMdi()'s addFieldRow() calls.
-    static constexpr const char* kWizardFieldLetters[12] = { "X", "Y", "Z", "A", "F", "I", "J", "K", "R", "S", "P", "L" };
-    std::array<lv_obj_t*, 12> _wizardFieldBtns {};
-    // Backing storage for the 9 modal-group/command dropdowns' closed-
+    // Indices 0-3 are the axes row (X Y Z A); 4-12 are the params row
+    // (F I J K R S P L T) -- see buildMdi()'s addFieldRow() calls.
+    static constexpr const char* kWizardFieldLetters[13] = { "X", "Y", "Z", "A", "F", "I", "J", "K", "R", "S", "P", "L", "T" };
+    std::array<lv_obj_t*, 13> _wizardFieldBtns {};
+    // Backing storage for the 11 modal-group/command dropdowns' closed-
     // control text (see wizardDropdownCode()) -- lv_dropdown_set_text()
     // just stores the pointer it's given rather than copying, so the
     // string handed to it has to outlive the call; a local temporary's
     // .c_str() would dangle the moment the function returns. Indexed via
     // each dropdown's own user_data (set in buildMdi()).
-    std::array<std::string, 9> _wizardDropdownText;
+    std::array<std::string, 11> _wizardDropdownText;
     void        updateWizardFields(const std::string& word);
     static void onCommandDropdownChanged(lv_event_t* e);
     static void onWizardFieldClick(lv_event_t* e);

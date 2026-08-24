@@ -2321,63 +2321,19 @@ void TabletGui::buildMdi(lv_obj_t* screen) {
         lv_obj_set_user_data(playBtn, box);
     }
 
-    // Unlike _numEntry, lv_keyboard_set_textarea() lets one keyboard
-    // instance retarget which box it types into without moving itself,
-    // so it just lives at a fixed spot below the 4 boxes. Sized to a
-    // fixed per-row height (not stretched to fill the rest of the
-    // panel) -- lv_buttonmatrix divides whatever height it's given
-    // evenly across all 6 rows, and filling the whole remaining panel
-    // made every button too tall and the pane look bottom-heavy.
-    static constexpr int kbRowH = 44;
-    int                  kbY    = kExpandTopRowH + 12 + 4 * (rowH + rowGap) + 8;
-    int                  kbH    = 6 * kbRowH;
-    _mdiKeyboard = lv_keyboard_create(_mdiPanel);
-    // lv_keyboard_create() sets LV_ALIGN_BOTTOM_MID as a persistent
-    // local style (lv_obj_align() -> lv_obj_set_style_align()) -- like
-    // border width/color (see NumEntry's highlight border comment),
-    // local styles are re-applied on every layout pass and win over a
-    // plain lv_obj_set_pos() regardless of call order, so without
-    // clearing it here the keyboard snaps back to the bottom of
-    // _mdiPanel (which is much taller than the keyboard itself) instead
-    // of staying where set_pos below puts it.
-    lv_obj_set_style_align(_mdiKeyboard, LV_ALIGN_TOP_LEFT, 0);
-    lv_keyboard_set_map(_mdiKeyboard, LV_KEYBOARD_MODE_USER_1, mdiKeyboardMap, mdiKeyboardCtrlMap);
-    lv_keyboard_set_mode(_mdiKeyboard, LV_KEYBOARD_MODE_USER_1);
-    lv_keyboard_set_popovers(_mdiKeyboard, false);
-    lv_obj_set_pos(_mdiKeyboard, boxX, kbY);
-    lv_obj_set_size(_mdiKeyboard, panel_w - boxX * 2, kbH);
-    lv_keyboard_set_textarea(_mdiKeyboard, _mdiBoxes[0]);
-
-    // Match Numpad's own look: a transparent/borderless outer widget
-    // (LV_PART_MAIN) sitting on the panel's own numpad_bg background
-    // (already set by make_area() above), with each individual key
-    // (LV_PART_ITEMS) styled like Numpad's makeBasicButton() clickable
-    // buttons -- _theme.bg fill, a thin _theme.border_color border --
-    // instead of LVGL's own default keyboard theme.
-    lv_obj_set_style_bg_opa(_mdiKeyboard, 0, LV_PART_MAIN);
-    lv_obj_set_style_border_width(_mdiKeyboard, 0, LV_PART_MAIN);
-    lv_obj_set_style_pad_all(_mdiKeyboard, 4, LV_PART_MAIN);
-    lv_obj_set_style_bg_color(_mdiKeyboard, _theme.bg, LV_PART_ITEMS);
-    lv_obj_set_style_bg_opa(_mdiKeyboard, LV_OPA_COVER, LV_PART_ITEMS);
-    lv_obj_set_style_border_color(_mdiKeyboard, _theme.border_color, LV_PART_ITEMS);
-    lv_obj_set_style_border_width(_mdiKeyboard, _theme.border_width, LV_PART_ITEMS);
-    lv_obj_set_style_radius(_mdiKeyboard, _theme.radius, LV_PART_ITEMS);
-    lv_obj_set_style_text_color(_mdiKeyboard, _theme.fg, LV_PART_ITEMS);
-    lv_obj_set_style_text_font(_mdiKeyboard, _f20, LV_PART_ITEMS);
-
-    // ---- Wizard: modal-group selector dropdowns, below the keyboard ----
+    // ---- Wizard: modal-group selector dropdowns, right below the boxes ----
     // Picking an option inserts that word (plus a trailing space) into
     // whichever box the keyboard is currently bound to -- lv_keyboard
     // already tracks that itself (lv_keyboard_get_textarea()), so there's
     // no separate "active box" to maintain here.
-    // ddIndex assigns each of the 9 dropdowns (4 here + 5 in the command
-    // strip below) a stable slot in _wizardDropdownText.
+    // ddIndex assigns each of the 11 dropdowns (5 here + 6 in the
+    // command strip below) a stable slot in _wizardDropdownText.
     int                  ddIndex = 0;
-    static constexpr int ddW     = 140;
+    static constexpr int ddW     = 132;
     static constexpr int ddH     = 44;
-    static constexpr int ddGap   = 24;
+    static constexpr int ddGap   = 16;
     static constexpr int labelH  = 24;
-    int                  modalY  = kbY + kbH + 8;
+    int                  modalY  = kExpandTopRowH + 12 + 4 * (rowH + rowGap) + 8;
     int                  modalX  = boxX;
 
     // Options are "<code> - <description>" (e.g. "G20 - Inch") -- see
@@ -2396,8 +2352,13 @@ void TabletGui::buildMdi(lv_obj_t* screen) {
     };
 
     addModalDropdown("Units", "G20 - Inch\nG21 - mm");
-    addModalDropdown("Distance", "G90 - Absolute\nG91 - Incremental");
+    // G90.1/G91.1 (arc IJK distance mode) grouped in with G90/G91 (the
+    // more commonly-meant "distance mode") -- same reasoning as G53
+    // living with the WCS words below.
+    addModalDropdown("Distance",
+                      "G90 - Absolute\nG91 - Incremental\nG90.1 - Absolute Arc\nG91.1 - Incremental Arc");
     addModalDropdown("Plane", "G17 - XY\nG18 - XZ\nG19 - YZ");
+    addModalDropdown("Feed Mode", "G93 - Inverse Time\nG94 - Units/Min\nG95 - Units/Rev");
     // G53 (non-modal machine-coordinate motion) grouped in with the
     // modal G54-G59.3 work-coordinate-system selectors -- it's mutually
     // exclusive with them in practice even though it isn't itself a
@@ -2407,13 +2368,13 @@ void TabletGui::buildMdi(lv_obj_t* screen) {
                       "G53 - Machine\nG54 - WCS 1\nG55 - WCS 2\nG56 - WCS 3\nG57 - WCS 4\nG58 - WCS 5\nG59 - WCS 6\nG59.1 - WCS 7\nG59.2 - "
                       "WCS 8\nG59.3 - WCS 9");
 
-    // ---- Wizard: command strip (Motion/Probing/Position/Spindle/
+    // ---- Wizard: command strip (Motion/Probing/Position/Misc/Spindle/
     // Coolant) ---- Same insertion behavior as the modal-group strip
     // above, but also shows/hides the relevant fields below -- see
-    // updateWizardFields(). Five dropdowns instead of four needs a
-    // slightly narrower width to still fit the panel.
-    static constexpr int dd2W   = 128;
-    static constexpr int dd2Gap = 12;
+    // updateWizardFields(). Six dropdowns instead of four needs a
+    // narrower width to still fit the panel.
+    static constexpr int dd2W   = 112;
+    static constexpr int dd2Gap = 10;
     int                  strip2Y = modalY + labelH + ddH + 8;
     modalY                       = strip2Y;
     modalX                       = boxX;
@@ -2432,12 +2393,16 @@ void TabletGui::buildMdi(lv_obj_t* screen) {
 
     addCommandDropdown("Motion", "G0 - Rapid\nG1 - Feed\nG2 - CW Arc\nG3 - CCW Arc");
     addCommandDropdown("Probing", "G38.2 - Toward, Err\nG38.3 - Toward\nG38.4 - Away, Err\nG38.5 - Away");
-    // Dwell, set/clear position, go to/set predefined position, and set
-    // WCS offsets -- grouped together as "Position" since none of them
-    // fit the Motion/Probing/Spindle/Coolant categories.
+    // Set/clear position, go to/set predefined position, and set WCS
+    // offsets -- grouped together as "Position" since none of them fit
+    // the Motion/Probing/Spindle/Coolant categories. G4 (dwell) isn't a
+    // positioning command, so it lives in Misc instead.
     addCommandDropdown("Position",
-                        "G4 - Dwell\nG92 - Set Pos\nG92.1 - Clear Offset\nG28 - Go Home1\nG28.1 - Set Home1\nG30 - Go Home2\nG30.1 - Set "
-                        "Home2\nG10 L2 - Set WCS\nG10 L20 - Set WCS Rel");
+                        "G92 - Set Pos\nG92.1 - Clear Offset\nG28 - Go Home1\nG28.1 - Set Home1\nG30 - Go Home2\nG30.1 - Set Home2\nG10 "
+                        "L2 - Set WCS\nG10 L20 - Set WCS Rel");
+    // Catch-all for codes that don't fit any of the other categories.
+    addCommandDropdown("Misc",
+                        "G4 - Dwell\nM0 - Stop\nM1 - Opt Stop\nM2 - End\nM30 - End+Rewind\nM6 - Tool Change");
     addCommandDropdown("Spindle", "M3 - CW\nM4 - CCW\nM5 - Off");
     addCommandDropdown("Coolant", "M7 - Mist\nM7.1 - Mist Alt\nM8 - Flood\nM8.1 - Flood Alt\nM9 - Off");
 
@@ -2473,9 +2438,58 @@ void TabletGui::buildMdi(lv_obj_t* screen) {
         }
     };
 
-    // Indices into kWizardFieldLetters: 0-3 = X Y Z A, 4-11 = F I J K R S P L.
+    // Indices into kWizardFieldLetters: 0-3 = X Y Z A, 4-12 = F I J K R S P L T.
     addFieldRow(0, 4, fieldY);
-    addFieldRow(4, 8, fieldY + fieldH + fieldGap);
+    addFieldRow(4, 9, fieldY + fieldH + fieldGap);
+
+    // ---- Keyboard, pinned to the very bottom of the panel ----
+    // Unlike _numEntry, lv_keyboard_set_textarea() lets one keyboard
+    // instance retarget which box it types into without moving itself.
+    // Fixed at panel_h's own bottom edge (not "wherever the wizard
+    // content above happens to end", which varies with which fields are
+    // currently shown) so it's always in the same place regardless of
+    // the wizard's variable height. Sized to a fixed per-row height (not
+    // stretched to fill whatever space is left) -- lv_buttonmatrix
+    // divides whatever height it's given evenly across all 6 rows, and
+    // filling more space made every button too tall.
+    static constexpr int kbRowH = 44;
+    int                  kbH    = 6 * kbRowH;
+    int                  kbY    = panel_h - kbH - 12;
+    _mdiKeyboard                = lv_keyboard_create(_mdiPanel);
+    // lv_keyboard_create() sets LV_ALIGN_BOTTOM_MID as a persistent
+    // local style (lv_obj_align() -> lv_obj_set_style_align()) -- like
+    // border width/color (see NumEntry's highlight border comment),
+    // local styles are re-applied on every layout pass and win over a
+    // plain lv_obj_set_pos() regardless of call order, so without
+    // clearing it here the keyboard would fight its own explicit
+    // position below (though here they'd usually agree anyway, since
+    // both mean "the bottom" -- LV_ALIGN_BOTTOM_MID is against the
+    // panel's true bottom while kbY is offset by a 12px margin, so
+    // leaving it would still be a few pixels off).
+    lv_obj_set_style_align(_mdiKeyboard, LV_ALIGN_TOP_LEFT, 0);
+    lv_keyboard_set_map(_mdiKeyboard, LV_KEYBOARD_MODE_USER_1, mdiKeyboardMap, mdiKeyboardCtrlMap);
+    lv_keyboard_set_mode(_mdiKeyboard, LV_KEYBOARD_MODE_USER_1);
+    lv_keyboard_set_popovers(_mdiKeyboard, false);
+    lv_obj_set_pos(_mdiKeyboard, boxX, kbY);
+    lv_obj_set_size(_mdiKeyboard, panel_w - boxX * 2, kbH);
+    lv_keyboard_set_textarea(_mdiKeyboard, _mdiBoxes[0]);
+
+    // Match Numpad's own look: a transparent/borderless outer widget
+    // (LV_PART_MAIN) sitting on the panel's own numpad_bg background
+    // (already set by make_area() above), with each individual key
+    // (LV_PART_ITEMS) styled like Numpad's makeBasicButton() clickable
+    // buttons -- _theme.bg fill, a thin _theme.border_color border --
+    // instead of LVGL's own default keyboard theme.
+    lv_obj_set_style_bg_opa(_mdiKeyboard, 0, LV_PART_MAIN);
+    lv_obj_set_style_border_width(_mdiKeyboard, 0, LV_PART_MAIN);
+    lv_obj_set_style_pad_all(_mdiKeyboard, 4, LV_PART_MAIN);
+    lv_obj_set_style_bg_color(_mdiKeyboard, _theme.bg, LV_PART_ITEMS);
+    lv_obj_set_style_bg_opa(_mdiKeyboard, LV_OPA_COVER, LV_PART_ITEMS);
+    lv_obj_set_style_border_color(_mdiKeyboard, _theme.border_color, LV_PART_ITEMS);
+    lv_obj_set_style_border_width(_mdiKeyboard, _theme.border_width, LV_PART_ITEMS);
+    lv_obj_set_style_radius(_mdiKeyboard, _theme.radius, LV_PART_ITEMS);
+    lv_obj_set_style_text_color(_mdiKeyboard, _theme.fg, LV_PART_ITEMS);
+    lv_obj_set_style_text_font(_mdiKeyboard, _f20, LV_PART_ITEMS);
 
     // OK/cancel on the keyboard's own numeric-mode buttons are handled
     // here rather than via events on a field -- reading the clicked
@@ -2538,10 +2552,16 @@ void TabletGui::updateWizardFields(const std::string& word) {
         { "G28", "" },           { "G28.1", "" },
         { "G30", "" },           { "G30.1", "" },
         { "G10 L2", "XYZAP" },   { "G10 L20", "XYZAP" },
+        // M0/M1/M2/M30 (program flow) take no parameters. M6 (tool
+        // change) needs T -- same T word the Spindle pane's own Tool
+        // field sends via "M6 T<n>", just reachable from MDI too now.
+        { "M0", "" },            { "M1", "" },
+        { "M2", "" },            { "M30", "" },
+        { "M6", "T" },
     };
     auto        it     = fieldsFor.find(word);
     std::string active = it != fieldsFor.end() ? it->second : "";
-    for (int i = 0; i < 12; i++) {
+    for (int i = 0; i < 13; i++) {
         bool show = active.find(kWizardFieldLetters[i][0]) != std::string::npos;
         set_flag(_wizardFieldBtns[i], LV_OBJ_FLAG_HIDDEN, !show);
     }
