@@ -15,13 +15,16 @@
 // Status/message input comes from GrblParser/FluidNCJsonParser, fed lines
 // by LCDChannel::write().
 //
-// NOT ported (see FluidNCJsonParser.h for why): loading macro buttons
-// from an external macrocfg.json/preferences.json. Also not ported: the
-// custom cell-draw callbacks that zebra-stripe the file/gcode tables and
-// right-align their size column -- cosmetic only, and would need LVGL's
-// private lv_draw_task_t internals; deferred.
+// NOT ported: the custom cell-draw callbacks that zebra-stripe the
+// file/gcode tables and right-align their size column -- cosmetic
+// only, and would need LVGL's private lv_draw_task_t internals;
+// deferred. (Macro buttons from preferences.json/macrocfg.json, once
+// also not ported, are now handled a level below this class entirely --
+// see Driver/macrofs.h -- so the file selector just sees them as an
+// ordinary "/macros" filesystem.)
 #include "GrblParser.h"
 #include "FluidNCJsonParser.h"
+#include "RealtimeCmd.h"
 #include "ToolpathDisplayer.h"
 #include "ToolpathProgram.h"
 
@@ -294,6 +297,7 @@ private:
     static void onZeroButton(lv_event_t* e);
 
     // ---- Jog grid ----
+    lv_obj_t* _jogArea       = nullptr;
     lv_obj_t* _distance_mode = nullptr;
     lv_obj_t* _wcs           = nullptr;
     lv_obj_t* _jog_distance  = nullptr;
@@ -313,6 +317,26 @@ private:
     static void onIncButton(lv_event_t* e);
     static void onWcsChanged(lv_event_t* e);
     static void onHomeAll(lv_event_t* e);
+
+    // ---- Overrides pane (ESP3D-WEBUI tablet.js's ovr-controls) ----
+    // Occupies the same screen rectangle as the jog grid -- there's
+    // nothing useful to jog while a file is actually running, so
+    // showOverrides() swaps the two areas' HIDDEN flags instead of
+    // giving the overrides pane its own space. Driven automatically by
+    // update_state() (shown for Run/Hold/Door0 -- i.e. a job is active,
+    // whether currently moving or paused -- hidden otherwise), not by a
+    // manual toggle button like the web UI's expand-visualizer button.
+    lv_obj_t*   _overridesArea     = nullptr;
+    lv_obj_t*   _feedValueLabel    = nullptr;
+    lv_obj_t*   _feedOvrLabel      = nullptr;
+    lv_obj_t*   _spindleValueLabel = nullptr;
+    lv_obj_t*   _spindleOvrLabel   = nullptr;
+    bool        _overridesShown    = false;
+    void        buildOverrides(lv_obj_t* screen, int y, int h);
+    void        showOverrides(bool show);
+    void        updateOverrides(const GrblState& state);
+    lv_obj_t*   make_override_button(lv_obj_t* parent, int x, int y, int w, int h, const std::string& text, Cmd cmd);
+    static void onOverrideClick(lv_event_t* e);
 
     // ---- Messages / files / gcode preview ----
     lv_obj_t*                _messages = nullptr;

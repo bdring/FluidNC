@@ -4,6 +4,7 @@
 #include "Machine/MachineConfig.h"  // config
 
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <esp_timer.h>
@@ -1177,8 +1178,16 @@ void TabletGui::update_state(const GrblState& state) {
             set_left_button(nullptr, LV_SYMBOL_PLAY, RunAction::None);
             set_right_button(&_theme.red, LV_SYMBOL_STOP, RunAction::StopAndRecover);
         }
+        // A job is active -- running or paused mid-job -- for exactly
+        // these three state names; jogging isn't useful in any of them,
+        // so the overrides pane takes the jog grid's place (see
+        // showOverrides()'s header comment). Door1 (door open, no job
+        // was running) and Home/Jog (not a file job) stay on the jog
+        // grid.
+        showOverrides(state.stateName == "Run" || state.stateName == "Hold" || state.stateName == "Door0");
         _previous_state = state.stateName;
     }
+    updateOverrides(state);
 
     static std::vector<float> wco(6, 0.0f);
     if (!state.wco.empty()) {
@@ -1389,6 +1398,7 @@ int TabletGui::buildJogBar(lv_obj_t* screen, int y) {
     static constexpr int jog_bar_h = 172;
 
     auto jog_grid = make_area(screen, 0, y, WIDTH, jog_bar_h, _theme.jog_bg);
+    _jogArea      = jog_grid;
 
     static const int32_t jog_w      = 88;  // was 118
     static const int32_t selector_w = 110;
@@ -1425,7 +1435,111 @@ int TabletGui::buildJogBar(lv_obj_t* screen, int y) {
     lv_dropdown_set_dir(_jog_distance, LV_DIR_RIGHT);
     lv_obj_set_grid_cell(_jog_distance, LV_GRID_ALIGN_STRETCH, 4, 1, LV_GRID_ALIGN_STRETCH, 1, 1);
 
+    // Same rectangle as jog_grid -- showOverrides() toggles which of the
+    // two is actually visible rather than giving this its own space;
+    // see the header comment on _overridesArea.
+    buildOverrides(screen, y, jog_bar_h);
+
     return y + jog_bar_h;
+}
+
+lv_obj_t* TabletGui::make_override_button(lv_obj_t* parent, int x, int y, int w, int h, const std::string& text, Cmd cmd) {
+    lv_obj_t* label = make_button(text, parent, x, y, w, h, _f20, &TabletGui::onOverrideClick);
+    lv_obj_t* btn   = lv_obj_get_parent(label);
+    lv_obj_set_user_data(btn, (void*)(uintptr_t)cmd);
+    return btn;
+}
+
+void TabletGui::onOverrideClick(lv_event_t* e) {
+    auto*     self = static_cast<TabletGui*>(lv_event_get_user_data(e));
+    lv_obj_t* obj  = lv_event_get_target_obj(e);
+    Cmd       cmd  = (Cmd)(uintptr_t)lv_obj_get_user_data(obj);
+    self->sendRealtimeChar((char)cmd);
+}
+
+void TabletGui::buildOverrides(lv_obj_t* screen, int y, int h) {
+    _overridesArea = make_area(screen, 0, y, WIDTH, h, _theme.jog_bg);
+
+    static constexpr int row_h   = 80;
+    static constexpr int label_w = 90;
+    static constexpr int value_w = 130;
+    static constexpr int btn_w   = 100;
+    static constexpr int btn_gap = 8;
+    static constexpr int btn_x0  = 8 + label_w + 4 + value_w + 8;
+
+    // Row 1: feed rate/override -- "--"/"-" decrease by 10%/1%, the
+    // middle button shows the current override percentage and resets it
+    // to 100% when tapped, "+"/"++" increase by 1%/10%. Same five-button
+    // shape as tablet.js's ovr-controls.
+    make_label(_overridesArea, 8, 4, label_w, row_h, "Feed", _f24);
+    _feedValueLabel = make_label(_overridesArea, 8 + label_w + 4, 4, value_w, row_h, "0", _f24);
+    make_override_button(_overridesArea, btn_x0 + 0 * (btn_w + btn_gap), 4, btn_w, row_h, "--", Cmd::FeedOvrCoarseMinus);
+    make_override_button(_overridesArea, btn_x0 + 1 * (btn_w + btn_gap), 4, btn_w, row_h, "-", Cmd::FeedOvrFineMinus);
+    // make_override_button() returns the button, not its label -- fetch
+    // the label child (same idiom as _distance_mode's own text updates
+    // in update_modal()) since lv_label_set_text() needs the label
+    // object itself, not the button wrapping it.
+    _feedOvrLabel = lv_obj_get_child(
+        make_override_button(_overridesArea, btn_x0 + 2 * (btn_w + btn_gap), 4, btn_w, row_h, "100%", Cmd::FeedOvrReset), 0);
+    make_override_button(_overridesArea, btn_x0 + 3 * (btn_w + btn_gap), 4, btn_w, row_h, "+", Cmd::FeedOvrFinePlus);
+    make_override_button(_overridesArea, btn_x0 + 4 * (btn_w + btn_gap), 4, btn_w, row_h, "++", Cmd::FeedOvrCoarsePlus);
+
+    // Row 2: spindle speed/override, same shape as row 1. Spindle
+    // direction (CW/CCW/Off) is folded into the value label's text
+    // rather than given its own column -- tablet.js shows it separately,
+    // but this panel is tighter on width than the web layout.
+    int row2_y = 4 + row_h + 4;
+    make_label(_overridesArea, 8, row2_y, label_w, row_h, "Spindle", _f24);
+    _spindleValueLabel = make_label(_overridesArea, 8 + label_w + 4, row2_y, value_w, row_h, "0", _f24);
+    make_override_button(_overridesArea, btn_x0 + 0 * (btn_w + btn_gap), row2_y, btn_w, row_h, "--", Cmd::SpindleOvrCoarseMinus);
+    make_override_button(_overridesArea, btn_x0 + 1 * (btn_w + btn_gap), row2_y, btn_w, row_h, "-", Cmd::SpindleOvrFineMinus);
+    _spindleOvrLabel = lv_obj_get_child(
+        make_override_button(_overridesArea, btn_x0 + 2 * (btn_w + btn_gap), row2_y, btn_w, row_h, "100%", Cmd::SpindleOvrReset), 0);
+    make_override_button(_overridesArea, btn_x0 + 3 * (btn_w + btn_gap), row2_y, btn_w, row_h, "+", Cmd::SpindleOvrFinePlus);
+    make_override_button(_overridesArea, btn_x0 + 4 * (btn_w + btn_gap), row2_y, btn_w, row_h, "++", Cmd::SpindleOvrCoarsePlus);
+
+    lv_obj_add_flag(_overridesArea, LV_OBJ_FLAG_HIDDEN);
+}
+
+void TabletGui::showOverrides(bool show) {
+    if (show == _overridesShown) {
+        return;
+    }
+    _overridesShown = show;
+    set_flag(_jogArea, LV_OBJ_FLAG_HIDDEN, show);
+    set_flag(_overridesArea, LV_OBJ_FLAG_HIDDEN, !show);
+}
+
+void TabletGui::updateOverrides(const GrblState& state) {
+    char buf[32];
+    // grbl_parse_status() only sets feedrate/spindleSpeed together, from
+    // the same "FS:" status field -- unlike spindleSpeed, feedrate isn't
+    // wrapped in optional<>, so spindleSpeed's presence is what tells us
+    // whether this particular report actually carried an FS field (most
+    // don't -- it's not sent on every status report) rather than
+    // feedrate just being its unset-default 0.
+    if (state.spindleSpeed) {
+        snprintf(buf, sizeof(buf), "%d", (int)lroundf(state.feedrate));
+        lv_label_set_text(_feedValueLabel, buf);
+
+        const char* dir = "";
+        if (state.spindleDirection) {
+            if (*state.spindleDirection == "M3") {
+                dir = " CW";
+            } else if (*state.spindleDirection == "M4") {
+                dir = " CCW";
+            }
+        }
+        snprintf(buf, sizeof(buf), "%d%s", *state.spindleSpeed, dir);
+        lv_label_set_text(_spindleValueLabel, buf);
+    }
+
+    if (state.ovr) {
+        snprintf(buf, sizeof(buf), "%d%%", state.ovr->feed);
+        lv_label_set_text(_feedOvrLabel, buf);
+        snprintf(buf, sizeof(buf), "%d%%", state.ovr->spindle);
+        lv_label_set_text(_spindleOvrLabel, buf);
+    }
 }
 
 void TabletGui::buildOverlay(lv_obj_t* screen) {
