@@ -1549,7 +1549,12 @@ void TabletGui::build(lv_obj_t* screen) {
     int y = 0;
     y     = buildRunBar(screen, y);
     y     = buildDroBar(screen, y);
-    y     = buildJogBar(screen, y);
+    // buildMdi() sizes its panel to sit between here (below the DRO bar)
+    // and _messagesDockY (below), so the messages pane stays visible
+    // underneath it -- a command's output can be watched without
+    // closing the pane.
+    _droBottomY = y;
+    y           = buildJogBar(screen, y);
     buildOverlay(screen);
     y = buildFiles(screen, y);
     y = buildToolpath(screen, y);
@@ -2250,10 +2255,16 @@ namespace {
 }
 
 void TabletGui::buildMdi(lv_obj_t* screen) {
+    // Unlike Files/Messages/Spindle's panels (which run from just below
+    // the run bar down to near the bottom of the screen, covering the
+    // DRO/jog/toolpath areas), this one is deliberately shorter: it sits
+    // between the DRO bar and the messages pane, leaving both visible --
+    // MDI commands' output shows up in messages, which would otherwise
+    // be hidden right when it's most useful to watch.
     static constexpr int panel_margin     = 10;
-    static constexpr int panel_top_margin = kRunBarH + 6;
+    int                  panel_top_margin = _droBottomY + 6;
     int                  panel_w          = WIDTH - panel_margin * 2;
-    int                  panel_h          = lv_obj_get_height(screen) - panel_top_margin - panel_margin;
+    int                  panel_h          = _messagesDockY - panel_top_margin - 6;
     _mdiPanel                             = make_area(_overlay, panel_margin, panel_top_margin, panel_w, panel_h, _theme.numpad_bg);
     lv_obj_remove_flag(_mdiPanel, LV_OBJ_FLAG_SCROLLABLE);
 

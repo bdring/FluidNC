@@ -72,6 +72,12 @@ private:
     // expanded overlay's panel.
     lv_obj_t* _screen = nullptr;
 
+    // Y just below the DRO bar (set in build(), right after
+    // buildDroBar()) -- buildMdi() sizes its panel to start here and
+    // end at _messagesDockY, so it doesn't cover either the DRO bar
+    // above or the messages pane below.
+    int _droBottomY = 0;
+
     // ---- build() sections, run in this order (see build()'s body) ----
     // Each section that stacks vertically above the next (run bar -> DRO
     // bar -> jog overlay) takes the Y its own area starts at and returns
