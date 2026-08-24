@@ -545,6 +545,234 @@ void TabletGui::Numpad::handleButton(lv_obj_t* btn) {
 }
 
 // ============================================================================
+// NumEntry (Numpad's grid/button code, minus the DRO-specific Goto/Home
+// buttons, generalized via callbacks -- see the header comment on
+// TabletGui::NumEntry).
+// ============================================================================
+
+void TabletGui::NumEntry::build(TabletGui& owner, lv_obj_t* container, const lv_font_t* font) {
+    _owner = &owner;
+    _font  = font;
+
+    _overlay = lv_obj_create(container);
+    lv_obj_set_pos(_overlay, 0, 0);
+    lv_obj_set_size(_overlay, lv_obj_get_width(container), lv_obj_get_height(container));
+    lv_obj_set_style_bg_opa(_overlay, 0, 0);
+    lv_obj_set_scrollbar_mode(_overlay, LV_SCROLLBAR_MODE_OFF);
+
+    // Same full Numpad-sized grid (600x330, same row heights) as the DRO
+    // keypad. Position here is just a placeholder -- attach() reparents
+    // _overlay and repositions _background against wherever it's
+    // actually opened from, and this stays hidden until then.
+    _background = lv_obj_create(_overlay);
+    lv_obj_set_pos(_background, 70, 100);
+    lv_obj_set_size(_background, 600, 330);
+    lv_obj_set_scrollbar_mode(_background, LV_SCROLLBAR_MODE_OFF);
+    lv_obj_set_style_bg_color(_background, owner._theme.numpad_bg, 0);
+
+    static const int32_t cols[] = { 100, 100, 100, 100, 110, LV_GRID_TEMPLATE_LAST };
+    static const int32_t rows[] = { 56, 0, 48, 48, 48, 48, LV_GRID_TEMPLATE_LAST };
+    lv_obj_set_grid_dsc_array(_background, cols, rows);
+
+    makeButtons();
+
+    lv_obj_t* ta = lv_textarea_create(_background);
+    lv_textarea_set_text(ta, "0");
+    lv_obj_set_style_text_align(ta, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_set_scrollbar_mode(ta, LV_SCROLLBAR_MODE_OFF);
+    lv_obj_set_style_text_font(ta, _font, 0);
+    lv_obj_set_style_text_color(ta, owner._theme.fg, 0);
+    lv_obj_set_style_bg_color(ta, owner._theme.highlight_bg, 0);
+    lv_obj_set_style_radius(ta, 8, 0);
+    lv_obj_set_style_border_width(ta, 1, 0);
+    lv_obj_set_style_border_color(ta, owner._theme.border_color, 0);
+    lv_obj_set_grid_cell(ta, LV_GRID_ALIGN_STRETCH, 1, 2, LV_GRID_ALIGN_STRETCH, 0, 1);
+    static lv_style_t cursorStyle;
+    lv_style_init(&cursorStyle);
+    lv_style_set_border_color(&cursorStyle, owner._theme.border_color);
+    lv_obj_add_style(ta, &cursorStyle, LV_PART_CURSOR | LV_STATE_FOCUSED);
+    _display = ta;
+
+    hide();
+}
+
+lv_obj_t* TabletGui::NumEntry::makeBasicButton(const char* text, int col, int row, lv_color_t color, bool clickable) {
+    lv_obj_t* obj = lv_obj_create(_background);
+    lv_obj_set_grid_cell(obj, LV_GRID_ALIGN_STRETCH, col, 1, LV_GRID_ALIGN_STRETCH, row, 1);
+    lv_obj_set_scrollbar_mode(obj, LV_SCROLLBAR_MODE_OFF);
+    if (clickable) {
+        lv_obj_set_style_bg_color(obj, _owner->_theme.bg, 0);
+        lv_obj_add_event_cb(obj, &NumEntry::onButton, LV_EVENT_CLICKED, this);
+        lv_obj_set_style_border_width(obj, 1, 0);
+    } else {
+        lv_obj_set_style_bg_opa(obj, 0, 0);
+        lv_obj_set_style_border_width(obj, 0, 0);
+    }
+    lv_obj_t* label = lv_label_create(obj);
+    lv_label_set_text(label, text);
+    lv_obj_set_style_text_font(label, _font, 0);
+    lv_obj_center(label);
+    lv_obj_set_style_text_color(label, color, 0);
+    return obj;
+}
+
+void TabletGui::NumEntry::makeButtons() {
+    lv_color_t red   = lv_palette_darken(LV_PALETTE_RED, 3);
+    lv_color_t green = lv_palette_darken(LV_PALETTE_GREEN, 3);
+    lv_color_t fg    = _owner->_theme.fg;
+
+    // Row 0: no Goto/Home (those are DRO-specific) -- just Set, next to
+    // the display.
+    makeBasicButton("Set", 4, 0, red, true);
+
+    makeBasicButton("1", 0, 2, fg, true);
+    makeBasicButton("2", 1, 2, fg, true);
+    makeBasicButton("3", 2, 2, fg, true);
+    makeBasicButton(LV_SYMBOL_BACKSPACE, 4, 2, fg, true);
+
+    makeBasicButton("4", 0, 3, fg, true);
+    makeBasicButton("5", 1, 3, fg, true);
+    makeBasicButton("6", 2, 3, fg, true);
+    makeBasicButton(LV_SYMBOL_LEFT, 3, 3, fg, true);
+    makeBasicButton("Clear", 4, 3, fg, true);
+
+    makeBasicButton("7", 0, 4, fg, true);
+    makeBasicButton("8", 1, 4, fg, true);
+    makeBasicButton("9", 2, 4, fg, true);
+    makeBasicButton(LV_SYMBOL_RIGHT, 3, 4, fg, true);
+    makeBasicButton("Get", 4, 4, green, true);
+
+    makeBasicButton("+-", 0, 5, fg, true);
+    makeBasicButton("0", 1, 5, fg, true);
+    makeBasicButton(".", 2, 5, fg, true);
+    makeBasicButton("Cancel", 4, 5, red, true);
+}
+
+void TabletGui::NumEntry::show() {
+    set_flag(_overlay, LV_OBJ_FLAG_HIDDEN, false);
+}
+
+void TabletGui::NumEntry::hide() {
+    set_flag(_overlay, LV_OBJ_FLAG_HIDDEN, true);
+}
+
+void TabletGui::NumEntry::attach(std::function<void(const std::string&)> onSet, std::function<std::string()> onGet, int max_digits,
+                                  lv_obj_t* target, lv_obj_t* parent, int x, int y) {
+    _onSet      = std::move(onSet);
+    _onGet      = std::move(onGet);
+    _max_digits = max_digits;
+
+    // Move the highlight border from whatever field this was last
+    // attached to (if any) onto the new one. Buttons set their own
+    // border width/color as LOCAL styles (see style_widget()) -- local
+    // styles always win over an lv_obj_add_style()-added one regardless
+    // of add order, so the highlight has to be applied the same way
+    // (and explicitly restored on detach()) rather than layered on top.
+    if (_target) {
+        lv_obj_set_style_border_width(_target, _owner->_theme.border_width, 0);
+        lv_obj_set_style_border_color(_target, _owner->_theme.border_color, 0);
+    }
+    _target = target;
+    if (_target) {
+        lv_obj_set_style_border_width(_target, 3, 0);
+        lv_obj_set_style_border_color(_target, lv_color_white(), 0);
+    }
+
+    // Always starts at "0" -- the user taps "Get" to load the field's
+    // current value rather than it being pre-populated automatically.
+    lv_textarea_set_text(_display, "0");
+    lv_obj_add_state(_display, LV_STATE_FOCUSED);
+
+    // Reparent into the caller's own pane: positions _background in
+    // that pane's local coordinates (x, y), and lv_obj_set_parent()
+    // adds _overlay as `parent`'s newest child, which LVGL draws on top
+    // of `parent`'s other children -- so this needs no manual z-order
+    // raise the way sharing the screen-wide _overlay used to.
+    lv_obj_set_parent(_overlay, parent);
+    lv_obj_set_pos(_overlay, 0, 0);
+    lv_obj_set_size(_overlay, lv_obj_get_width(parent), lv_obj_get_height(parent));
+    lv_obj_set_pos(_background, x, y);
+
+    show();
+}
+
+void TabletGui::NumEntry::detach() {
+    if (_target) {
+        lv_obj_set_style_border_width(_target, _owner->_theme.border_width, 0);
+        lv_obj_set_style_border_color(_target, _owner->_theme.border_color, 0);
+        _target = nullptr;
+    }
+    hide();
+}
+
+void TabletGui::NumEntry::onButton(lv_event_t* e) {
+    auto* self = static_cast<NumEntry*>(lv_event_get_user_data(e));
+    self->handleButton(lv_event_get_target_obj(e));
+}
+
+void TabletGui::NumEntry::handleButton(lv_obj_t* btn) {
+    lv_obj_t*   label = lv_obj_get_child(btn, 0);
+    const char* text  = lv_label_get_text(label);
+
+    std::string current = lv_textarea_get_text(_display);
+
+    auto isAllDigits = [](const std::string& s) {
+        if (s.empty()) {
+            return false;
+        }
+        for (char c : s) {
+            if (!isdigit((unsigned char)c)) {
+                return false;
+            }
+        }
+        return true;
+    };
+
+    lv_obj_add_state(_display, LV_STATE_FOCUSED);
+
+    if (isAllDigits(text)) {
+        if ((int)current.size() < _max_digits) {
+            if (current == "0" && lv_textarea_get_cursor_pos(_display) == 1) {
+                lv_textarea_set_text(_display, text);
+            } else {
+                lv_textarea_add_text(_display, text);
+            }
+        }
+    } else if (strcmp(text, ".") == 0) {
+        if (current.find('.') == std::string::npos) {
+            lv_textarea_add_text(_display, text);
+        }
+    } else if (strcmp(text, LV_SYMBOL_BACKSPACE) == 0) {
+        if (current.size() == 1) {
+            lv_textarea_set_text(_display, "0");
+        } else {
+            lv_textarea_delete_char(_display);
+        }
+    } else if (strcmp(text, LV_SYMBOL_LEFT) == 0) {
+        lv_textarea_cursor_left(_display);
+    } else if (strcmp(text, LV_SYMBOL_RIGHT) == 0) {
+        lv_textarea_cursor_right(_display);
+    } else if (strcmp(text, "Clear") == 0) {
+        lv_textarea_set_text(_display, "0");
+    } else if (strcmp(text, "+-") == 0) {
+        if (!current.empty() && current[0] == '-') {
+            lv_textarea_set_text(_display, current.substr(1).c_str());
+        } else {
+            lv_textarea_set_text(_display, ("-" + current).c_str());
+        }
+    } else if (strcmp(text, "Set") == 0) {
+        if (_onSet) {
+            _onSet(current);
+        }
+        detach();
+    } else if (strcmp(text, "Get") == 0) {
+        lv_textarea_set_text(_display, _onGet ? _onGet().c_str() : "0");
+    } else if (strcmp(text, "Cancel") == 0) {
+        detach();
+    }
+}
+
+// ============================================================================
 // Run/Stop buttons
 // ============================================================================
 
@@ -622,6 +850,8 @@ void TabletGui::onMenuChanged(lv_event_t* e) {
         self->sendCommand("$X");
     } else if (name == "Reset") {
         self->sendRealtimeChar('\x18');
+    } else if (name == "Spindle") {
+        self->showSpindlePane();
     }
 }
 
@@ -1246,6 +1476,18 @@ void TabletGui::update_modal(const GrblModal& modal) {
     if (!modal.wcs.empty()) {
         set_wcs(modal.wcs);
     }
+    if (!modal.tool.empty()) {
+        _toolValue = modal.tool;
+        lv_label_set_text(_toolValueLabel, _toolValue.c_str());
+    }
+    if (!modal.spindle.empty()) {
+        // The Speed field shows the commanded S setpoint from [GC:...],
+        // not the live spindleSpeed feedback in status reports (which
+        // reflects the actual running speed, not what was requested,
+        // and reads 0 whenever the spindle isn't currently turning).
+        _speedValue = modal.spindle;
+        lv_label_set_text(_speedValueLabel, _speedValue.c_str());
+    }
 }
 
 void TabletGui::refresh_files() {
@@ -1310,6 +1552,7 @@ void TabletGui::build(lv_obj_t* screen) {
     y = buildFiles(screen, y);
     y = buildToolpath(screen, y);
     y = buildMessages(screen, y);
+    buildSpindle(screen);
     buildNumpad(screen);
     finishStartup(screen);
 }
@@ -1332,7 +1575,7 @@ int TabletGui::buildRunBar(lv_obj_t* screen, int y) {
     set_left_button(nullptr, LV_SYMBOL_PLAY, RunAction::None);
     set_right_button(nullptr, LV_SYMBOL_STOP, RunAction::None);
 
-    _ddmenu = make_dropdown(_run_area, 681, 11, 111, 50, "Home\nProbe\nUnlock\nReset", _f28, false);
+    _ddmenu = make_dropdown(_run_area, 681, 11, 111, 50, "Home\nProbe\nUnlock\nReset\nSpindle", _f28, false);
     lv_dropdown_set_text(_ddmenu, "Menu");
     lv_obj_add_event_cb(_ddmenu, &TabletGui::onMenuChanged, LV_EVENT_VALUE_CHANGED, this);
 
@@ -1822,8 +2065,152 @@ void TabletGui::onMessagesShrinkClick(lv_event_t* e) {
     static_cast<TabletGui*>(lv_event_get_user_data(e))->shrinkMessages();
 }
 
+// ============================================================================
+// Spindle pane (Tool/Speed entry + M3/M4/M5) -- opened from the dropdown
+// menu's "Spindle" item (onMenuChanged()). A panel on the shared
+// _overlay, same shape as _filesPanel/_messagesPanel (see buildFiles()'s
+// comment on the top-strip color), but with no docked/expanded state of
+// its own -- just shown/hidden.
+// ============================================================================
+
+void TabletGui::buildSpindle(lv_obj_t* screen) {
+    static constexpr int panel_margin     = 10;
+    static constexpr int panel_top_margin = kRunBarH + 6;
+    int                  panel_w          = WIDTH - panel_margin * 2;
+    int                  panel_h          = lv_obj_get_height(screen) - panel_top_margin - panel_margin;
+    _spindlePanel                         = make_area(_overlay, panel_margin, panel_top_margin, panel_w, panel_h, _theme.numpad_bg);
+    lv_obj_remove_flag(_spindlePanel, LV_OBJ_FLAG_SCROLLABLE);
+
+    make_area(_spindlePanel, 0, 0, panel_w, kExpandTopRowH, _theme.files_bg);
+    lv_obj_t* spindleTitle = make_label(_spindlePanel, 12, 8, 260, kExpandTopRowH - 16, "Spindle/Laser", _f32);
+    lv_obj_set_style_text_color(spindleTitle, lv_color_black(), 0);
+    make_button(
+        LV_SYMBOL_DOWN, _spindlePanel, panel_w - kMessagesBtnSize - 8, 8, kMessagesBtnSize, kMessagesBtnSize, _f24, &TabletGui::onSpindleCloseClick);
+
+    // Rows kept compact (and M3/4/5 shorter) so the Tool/Speed rows sit
+    // above where _numEntry's keypad appears -- see its own comment on
+    // why it's bottom-anchored. Only M3/4/5 (not needed while typing a
+    // number into the keypad) end up covered.
+    static constexpr int rowH   = 50;
+    static constexpr int labelW = 220;
+    static constexpr int valueW = 200;
+    int                  row1_y = kExpandTopRowH + 12;
+    int                  row2_y = row1_y + rowH + 10;
+    int                  row3_y = row2_y + rowH + 16;
+
+    // Tool/Speed value buttons show the machine's own last-reported
+    // T/S setpoint (see update_modal()) and open _numEntry to change it
+    // when tapped. The value button itself (not the label+value pair)
+    // is centered horizontally within the panel; the descriptive label
+    // sits to its left at a fixed left margin, and the GCode word
+    // letter (T/S) sits immediately left of the value box, in the same
+    // font as the value itself rather than the label's smaller font.
+    static constexpr int wordW   = 30;
+    int                  value_x = (panel_w - valueW) / 2;
+    int                  word_x  = value_x - wordW;
+
+    make_label(_spindlePanel, 20, row1_y, labelW, rowH, "Tool", _f28);
+    make_label(_spindlePanel, word_x, row1_y, wordW, rowH, "T", _f28);
+    _toolValueLabel = make_button(_toolValue, _spindlePanel, value_x, row1_y, valueW, rowH, _f28, &TabletGui::onToolValueClick);
+
+    make_label(_spindlePanel, 20, row2_y, labelW, rowH, "Speed/Power", _f28);
+    make_label(_spindlePanel, word_x, row2_y, wordW, rowH, "S", _f28);
+    _speedValueLabel = make_button(_speedValue, _spindlePanel, value_x, row2_y, valueW, rowH, _f28, &TabletGui::onSpeedValueClick);
+
+    // M3/M4/M5's meaning (CW/On, CCW/Adjusted, Off) is shown as a legend
+    // label above each button; the button itself keeps the plain M-code
+    // as its interior text. The 3-button group (legends + buttons) is
+    // centered horizontally within the panel.
+    static constexpr int btnW      = 160;
+    static constexpr int btnH      = 64;
+    static constexpr int btnGap    = 48;
+    static constexpr int legendH   = 28;
+    static constexpr int legendGap = 4;
+    int                  group_w   = 3 * btnW + 2 * btnGap;
+    int                  group_x   = (panel_w - group_w) / 2;
+    int                  legend_y  = row3_y;
+    int                  btn_y     = legend_y + legendH + legendGap;
+
+    make_label(_spindlePanel, group_x, legend_y, btnW, legendH, "CW/On", _f20);
+    make_button("M3", _spindlePanel, group_x, btn_y, btnW, btnH, _f28, &TabletGui::onM3Click);
+
+    make_label(_spindlePanel, group_x + (btnW + btnGap), legend_y, btnW, legendH, "CCW/Adjusted", _f20);
+    make_button("M4", _spindlePanel, group_x + (btnW + btnGap), btn_y, btnW, btnH, _f28, &TabletGui::onM4Click);
+
+    make_label(_spindlePanel, group_x + 2 * (btnW + btnGap), legend_y, btnW, legendH, "Off", _f20);
+    make_button("M5", _spindlePanel, group_x + 2 * (btnW + btnGap), btn_y, btnW, btnH, _f28, &TabletGui::onM5Click);
+
+    // _spindlePanel-local bottom of the M3/M4/M5 row -- onToolValueClick()/
+    // onSpeedValueClick() pass _spindleButtonsBottomY + 20 as _numEntry's
+    // y when they reparent it into _spindlePanel (see NumEntry::attach()).
+    _spindleButtonsBottomY = btn_y + btnH;
+
+    lv_obj_add_flag(_spindlePanel, LV_OBJ_FLAG_HIDDEN);
+}
+
+void TabletGui::showSpindlePane() {
+    lv_obj_remove_flag(_spindlePanel, LV_OBJ_FLAG_HIDDEN);
+    // See expandFiles()'s comment: raise the shared overlay above the
+    // toolpath canvas, and this panel above its files/messages siblings.
+    lv_obj_move_foreground(_overlay);
+    lv_obj_move_foreground(_spindlePanel);
+}
+
+void TabletGui::hideSpindlePane() {
+    lv_obj_add_flag(_spindlePanel, LV_OBJ_FLAG_HIDDEN);
+}
+
+void TabletGui::onSpindleCloseClick(lv_event_t* e) {
+    static_cast<TabletGui*>(lv_event_get_user_data(e))->hideSpindlePane();
+}
+
+void TabletGui::onToolValueClick(lv_event_t* e) {
+    auto* self = static_cast<TabletGui*>(lv_event_get_user_data(e));
+    self->_numEntry.attach(
+        [self](const std::string& text) {
+            self->_toolValue = text;
+            lv_label_set_text(self->_toolValueLabel, text.c_str());
+            self->sendCommand("M6 T" + text);
+        },
+        [self]() { return self->_toolValue; },
+        4,
+        lv_event_get_target_obj(e),
+        self->_spindlePanel,
+        70,
+        self->_spindleButtonsBottomY + 20);
+}
+
+void TabletGui::onSpeedValueClick(lv_event_t* e) {
+    auto* self = static_cast<TabletGui*>(lv_event_get_user_data(e));
+    self->_numEntry.attach(
+        [self](const std::string& text) {
+            self->_speedValue = text;
+            lv_label_set_text(self->_speedValueLabel, text.c_str());
+            self->sendCommand("S" + text);
+        },
+        [self]() { return self->_speedValue; },
+        6,
+        lv_event_get_target_obj(e),
+        self->_spindlePanel,
+        70,
+        self->_spindleButtonsBottomY + 20);
+}
+
+void TabletGui::onM3Click(lv_event_t* e) {
+    static_cast<TabletGui*>(lv_event_get_user_data(e))->sendCommand("M3");
+}
+
+void TabletGui::onM4Click(lv_event_t* e) {
+    static_cast<TabletGui*>(lv_event_get_user_data(e))->sendCommand("M4");
+}
+
+void TabletGui::onM5Click(lv_event_t* e) {
+    static_cast<TabletGui*>(lv_event_get_user_data(e))->sendCommand("M5");
+}
+
 void TabletGui::buildNumpad(lv_obj_t* screen) {
     _numpad.build(*this, screen, _f28);
+    _numEntry.build(*this, screen, _f28);
 }
 
 void TabletGui::finishStartup(lv_obj_t* screen) {

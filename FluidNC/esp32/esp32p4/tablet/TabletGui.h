@@ -32,6 +32,7 @@
 
 #include <array>
 #include <deque>
+#include <functional>
 #include <map>
 #include <string>
 #include <vector>
@@ -201,6 +202,56 @@ private:
         void        handleButton(lv_obj_t* btn);
     };
 
+    // ---- NumEntry (generic numeric-entry keypad -- same grid/button
+    // shape as Numpad, minus its DRO-specific Goto/Home buttons, and
+    // generalized via callbacks instead of a hardcoded DRO* target so
+    // any plain numeric field (Tool/Speed on the Spindle pane, and
+    // whatever else needs one later) can use it without being a DRO) ----
+    class NumEntry {
+    public:
+        // container is the top-level screen -- just used to give
+        // _overlay/_background somewhere to live before the first
+        // attach() reparents them; see attach()'s own comment.
+        void build(TabletGui& owner, lv_obj_t* container, const lv_font_t* font);
+        // onSet receives the finished text when "Set" is tapped, then
+        // detach()es. onGet (optional -- pass nullptr for none) supplies
+        // the text "Get" loads into the display, e.g. the field's
+        // current machine-reported value. target (optional -- pass
+        // nullptr for none) gets a white border for as long as this is
+        // attached to it, showing which on-screen field is the one this
+        // keypad is currently editing. parent/x/y: this keypad is
+        // reparented into `parent` (e.g. the pane the field being edited
+        // lives on) and positioned at (x, y) in `parent`'s own local
+        // coordinates -- lets each caller place it sensibly relative to
+        // its own layout without this class needing to know about any
+        // particular pane, and it's automatically drawn on top of
+        // `parent`'s other children (newest child wins z-order) with no
+        // manual raise needed.
+        void attach(std::function<void(const std::string&)> onSet, std::function<std::string()> onGet, int max_digits, lv_obj_t* target,
+                    lv_obj_t* parent, int x, int y);
+        void detach();
+
+    private:
+        TabletGui*       _owner      = nullptr;
+        lv_obj_t*        _overlay    = nullptr;
+        lv_obj_t*        _background = nullptr;
+        lv_obj_t*        _display    = nullptr;
+        const lv_font_t* _font       = nullptr;
+        int              _max_digits = 9;
+        lv_obj_t*        _target     = nullptr;
+
+        std::function<void(const std::string&)> _onSet;
+        std::function<std::string()>            _onGet;
+
+        lv_obj_t* makeBasicButton(const char* text, int col, int row, lv_color_t color, bool clickable);
+        void      makeButtons();
+        void      show();
+        void      hide();
+
+        static void onButton(lv_event_t* e);
+        void        handleButton(lv_obj_t* btn);
+    };
+
     // ---- Theme (dark_theme.py -- the only theme this port implements;
     // gui.py's own fallback chain (theme.py -> dark_theme.py ->
     // light_theme.py) ends up at dark_theme.py in this checkout anyway,
@@ -222,6 +273,7 @@ private:
     const lv_font_t* _f20 = &lv_font_montserrat_20;
     const lv_font_t* _f24 = &lv_font_montserrat_24;
     const lv_font_t* _f28 = &lv_font_montserrat_28;
+    const lv_font_t* _f32 = &lv_font_montserrat_32;
 
     static constexpr int WIDTH  = 800;
     static constexpr int HEIGHT = 480;
@@ -441,6 +493,36 @@ private:
     static void onFilesTableChanged(lv_event_t* e);
 
     Numpad _numpad;
+
+    // ---- Spindle pane (Tool/Speed entry + M3/M4/M5) -- a panel on the
+    // shared _overlay (see buildOverlay()), opened via the dropdown
+    // menu's "Spindle" item rather than docked anywhere yet ("I am not
+    // sure where to put it yet" -- this is a first cut). Tool/Speed
+    // values are shown from the machine's own reports (update_modal()'s
+    // modal.tool and modal.spindle -- the commanded T/S setpoints, not
+    // the live spindleSpeed feedback in status reports, which reflects
+    // the actual running speed and briefly reads 0 around every start/
+    // stop) and are editable by tapping them, via the shared _numEntry
+    // keypad.
+    NumEntry    _numEntry;
+    lv_obj_t*   _spindlePanel      = nullptr;
+    lv_obj_t*   _toolValueLabel    = nullptr;
+    lv_obj_t*   _speedValueLabel   = nullptr;
+    std::string _toolValue         = "0";
+    std::string _speedValue        = "0";
+    // _spindlePanel-local Y of the M3/M4/M5 row's bottom edge, computed
+    // in buildSpindle() -- _numEntry.attach() positions itself 20px
+    // below this when opened from the Tool/Speed fields.
+    int _spindleButtonsBottomY = 0;
+    void        buildSpindle(lv_obj_t* screen);
+    void        showSpindlePane();
+    void        hideSpindlePane();
+    static void onSpindleCloseClick(lv_event_t* e);
+    static void onToolValueClick(lv_event_t* e);
+    static void onSpeedValueClick(lv_event_t* e);
+    static void onM3Click(lv_event_t* e);
+    static void onM4Click(lv_event_t* e);
+    static void onM5Click(lv_event_t* e);
 
     // ---- DRO formatting / units (gui.py's in_inches()/format_dro()/etc.) ----
     bool        in_inches() const;
