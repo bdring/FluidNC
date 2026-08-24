@@ -33,6 +33,7 @@
 #    include "Driver/watchdog.h"  // feed_watchdog
 
 #    include <ETH.h>
+#    include <algorithm>
 #    include <string>
 #    include <cstring>
 
@@ -122,6 +123,29 @@ namespace WebUI {
                 j.id_value_object("Mask", IP_string(ETH.subnetMask()));
                 j.id_value_object("DNS", IP_string(ETH.dnsIP()));
             }
+        }
+
+        // Mirrors WifiConfig's build_info()/BTConfig::build_info() -- a
+        // single compact "Mode=...:..." line, "No Ethernet" when the
+        // module itself isn't configured/enabled (regardless of whether
+        // a cable happens to be plugged in).
+        void build_info(Channel& channel) override {
+            std::string result;
+            if (isOn()) {
+                result += "Mode=ETH:Status=";
+                result += ETH.linkUp() ? "Up" : "Down";
+                if (ETH.linkUp()) {
+                    result += ":IP=";
+                    result += IP_string(ETH.localIP());
+                }
+                result += ":MAC=";
+                std::string mac(ETH.macAddress().c_str());
+                std::replace(mac.begin(), mac.end(), ':', '-');
+                result += mac;
+            } else {
+                result += "No Ethernet";
+            }
+            log_msg_to(channel, result);
         }
 
         static Error showEthStatus(const char* parameter, AuthenticationLevel auth_level, Channel& out) {
