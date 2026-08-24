@@ -2252,6 +2252,19 @@ namespace {
         LV_BUTTONMATRIX_CTRL_WIDTH_1, LV_BUTTONMATRIX_CTRL_WIDTH_1, LV_BUTTONMATRIX_CTRL_WIDTH_1, LV_BUTTONMATRIX_CTRL_WIDTH_1, LV_BUTTONMATRIX_CTRL_WIDTH_1, LV_BUTTONMATRIX_CTRL_WIDTH_1, LV_BUTTONMATRIX_CTRL_WIDTH_1, LV_BUTTONMATRIX_CTRL_WIDTH_1,  // ZXCVBNM + backspace
         LV_BUTTONMATRIX_CTRL_WIDTH_1, LV_BUTTONMATRIX_CTRL_WIDTH_1, LV_BUTTONMATRIX_CTRL_WIDTH_1,  // left, space, right
     };
+
+    // Wizard dropdown options are "<code> - <description>" (e.g. "G0 -
+    // Rapid") so the open list can show what each code means without
+    // that description also cluttering the closed control (see
+    // addModalDropdown()/addCommandDropdown() in buildMdi(), which call
+    // this to get just the code back out for insertion/lookup and to
+    // re-set the closed control's own text). Split on " - " rather than
+    // the first space -- some codes (e.g. "G10 L2") contain a space
+    // themselves.
+    std::string wizardDropdownCode(const std::string& displayed) {
+        auto pos = displayed.find(" - ");
+        return pos == std::string::npos ? displayed : displayed.substr(0, pos);
+    }
 }
 
 void TabletGui::buildMdi(lv_obj_t* screen) {
@@ -2352,7 +2365,232 @@ void TabletGui::buildMdi(lv_obj_t* screen) {
     lv_obj_set_style_text_color(_mdiKeyboard, _theme.fg, LV_PART_ITEMS);
     lv_obj_set_style_text_font(_mdiKeyboard, _f20, LV_PART_ITEMS);
 
+    // ---- Wizard: modal-group selector dropdowns, below the keyboard ----
+    // Picking an option inserts that word (plus a trailing space) into
+    // whichever box the keyboard is currently bound to -- lv_keyboard
+    // already tracks that itself (lv_keyboard_get_textarea()), so there's
+    // no separate "active box" to maintain here.
+    // ddIndex assigns each of the 9 dropdowns (4 here + 5 in the command
+    // strip below) a stable slot in _wizardDropdownText.
+    int                  ddIndex = 0;
+    static constexpr int ddW     = 140;
+    static constexpr int ddH     = 44;
+    static constexpr int ddGap   = 24;
+    static constexpr int labelH  = 24;
+    int                  modalY  = kbY + kbH + 8;
+    int                  modalX  = boxX;
+
+    // Options are "<code> - <description>" (e.g. "G20 - Inch") -- see
+    // wizardDropdownCode()'s comment for why, and why the popup list is
+    // widened separately from the (deliberately narrow) closed control.
+    auto addModalDropdown = [&](const char* label, const char* items) {
+        make_label(_mdiPanel, modalX, modalY, ddW, labelH, label, _f18);
+        lv_obj_t* dd  = make_dropdown(_mdiPanel, modalX, modalY + labelH, ddW, ddH, items, _f20, true);
+        int       idx = ddIndex++;
+        lv_obj_set_width(lv_dropdown_get_list(dd), 260);
+        lv_obj_set_user_data(dd, (void*)(intptr_t)idx);
+        _wizardDropdownText[idx] = wizardDropdownCode(std::string(items));
+        lv_dropdown_set_text(dd, _wizardDropdownText[idx].c_str());
+        lv_obj_add_event_cb(dd, &TabletGui::onModalDropdownChanged, LV_EVENT_VALUE_CHANGED, this);
+        modalX += ddW + ddGap;
+    };
+
+    addModalDropdown("Units", "G20 - Inch\nG21 - mm");
+    addModalDropdown("Distance", "G90 - Absolute\nG91 - Incremental");
+    addModalDropdown("Plane", "G17 - XY\nG18 - XZ\nG19 - YZ");
+    // G53 (non-modal machine-coordinate motion) grouped in with the
+    // modal G54-G59.3 work-coordinate-system selectors -- it's mutually
+    // exclusive with them in practice even though it isn't itself a
+    // stored modal state, so one dropdown for all of them reads
+    // naturally rather than confusingly.
+    addModalDropdown("WCS",
+                      "G53 - Machine\nG54 - WCS 1\nG55 - WCS 2\nG56 - WCS 3\nG57 - WCS 4\nG58 - WCS 5\nG59 - WCS 6\nG59.1 - WCS 7\nG59.2 - "
+                      "WCS 8\nG59.3 - WCS 9");
+
+    // ---- Wizard: command strip (Motion/Probing/Position/Spindle/
+    // Coolant) ---- Same insertion behavior as the modal-group strip
+    // above, but also shows/hides the relevant fields below -- see
+    // updateWizardFields(). Five dropdowns instead of four needs a
+    // slightly narrower width to still fit the panel.
+    static constexpr int dd2W   = 128;
+    static constexpr int dd2Gap = 12;
+    int                  strip2Y = modalY + labelH + ddH + 8;
+    modalY                       = strip2Y;
+    modalX                       = boxX;
+
+    auto addCommandDropdown = [&](const char* label, const char* items) {
+        make_label(_mdiPanel, modalX, modalY, dd2W, labelH, label, _f18);
+        lv_obj_t* dd  = make_dropdown(_mdiPanel, modalX, modalY + labelH, dd2W, ddH, items, _f20, true);
+        int       idx = ddIndex++;
+        lv_obj_set_width(lv_dropdown_get_list(dd), 260);
+        lv_obj_set_user_data(dd, (void*)(intptr_t)idx);
+        _wizardDropdownText[idx] = wizardDropdownCode(std::string(items));
+        lv_dropdown_set_text(dd, _wizardDropdownText[idx].c_str());
+        lv_obj_add_event_cb(dd, &TabletGui::onCommandDropdownChanged, LV_EVENT_VALUE_CHANGED, this);
+        modalX += dd2W + dd2Gap;
+    };
+
+    addCommandDropdown("Motion", "G0 - Rapid\nG1 - Feed\nG2 - CW Arc\nG3 - CCW Arc");
+    addCommandDropdown("Probing", "G38.2 - Toward, Err\nG38.3 - Toward\nG38.4 - Away, Err\nG38.5 - Away");
+    // Dwell, set/clear position, go to/set predefined position, and set
+    // WCS offsets -- grouped together as "Position" since none of them
+    // fit the Motion/Probing/Spindle/Coolant categories.
+    addCommandDropdown("Position",
+                        "G4 - Dwell\nG92 - Set Pos\nG92.1 - Clear Offset\nG28 - Go Home1\nG28.1 - Set Home1\nG30 - Go Home2\nG30.1 - Set "
+                        "Home2\nG10 L2 - Set WCS\nG10 L20 - Set WCS Rel");
+    addCommandDropdown("Spindle", "M3 - CW\nM4 - CCW\nM5 - Off");
+    addCommandDropdown("Coolant", "M7 - Mist\nM7.1 - Mist Alt\nM8 - Flood\nM8.1 - Flood Alt\nM9 - Off");
+
+    // ---- Wizard field rows: axes (X Y Z A) on their own line, then the
+    // remaining params (F I J K R S) on a second, wider line -- fewer
+    // fields per row means each one can be bigger than a single
+    // ten-across row allowed. All ten exist from the start but stay
+    // hidden until updateWizardFields() reveals the ones relevant to
+    // whatever was last picked above.
+    //
+    // Each is a plain letter button, not an editable field of its own:
+    // tapping one inserts its letter directly into whichever MDI box
+    // _mdiKeyboard is currently bound to, then switches the keyboard to
+    // LV_KEYBOARD_MODE_NUMBER *without rebinding it* -- so the digits
+    // that follow go straight into the MDI line too, right after the
+    // letter, exactly as if they'd been typed on the GCode map. OK
+    // (handled in onMdiKeyboardChanged()) just appends a space and
+    // switches back to GCode mode; there's no separate value to copy
+    // anywhere, so nothing to fail to copy.
+    static constexpr int fieldH   = 52;
+    static constexpr int fieldGap = 8;
+    int                  fieldY   = strip2Y + labelH + ddH + 8;
+
+    auto addFieldRow = [&](int startIdx, int count, int y) {
+        int w = (panel_w - 2 * boxX - (count - 1) * fieldGap) / count;
+        int x = boxX;
+        for (int i = startIdx; i < startIdx + count; i++) {
+            lv_obj_t* btn = lv_obj_get_parent(make_button(kWizardFieldLetters[i], _mdiPanel, x, y, w, fieldH, _f24, &TabletGui::onWizardFieldClick));
+            lv_obj_set_user_data(btn, (void*)(intptr_t)i);
+            lv_obj_add_flag(btn, LV_OBJ_FLAG_HIDDEN);
+            _wizardFieldBtns[i] = btn;
+            x += w + fieldGap;
+        }
+    };
+
+    // Indices into kWizardFieldLetters: 0-3 = X Y Z A, 4-11 = F I J K R S P L.
+    addFieldRow(0, 4, fieldY);
+    addFieldRow(4, 8, fieldY + fieldH + fieldGap);
+
+    // OK/cancel on the keyboard's own numeric-mode buttons are handled
+    // here rather than via events on a field -- reading the clicked
+    // button directly the same way lv_keyboard_def_event_cb() does
+    // internally.
+    lv_obj_add_event_cb(_mdiKeyboard, &TabletGui::onMdiKeyboardChanged, LV_EVENT_VALUE_CHANGED, this);
+
     lv_obj_add_flag(_mdiPanel, LV_OBJ_FLAG_HIDDEN);
+}
+
+void TabletGui::insertMdiWord(const std::string& word) {
+    lv_obj_t* box = lv_keyboard_get_textarea(_mdiKeyboard);
+    if (box) {
+        lv_textarea_add_text(box, word.c_str());
+        lv_textarea_add_char(box, ' ');
+    }
+}
+
+void TabletGui::onModalDropdownChanged(lv_event_t* e) {
+    auto*     self = static_cast<TabletGui*>(lv_event_get_user_data(e));
+    lv_obj_t* dd   = lv_event_get_target_obj(e);
+    int       idx  = (int)(intptr_t)lv_obj_get_user_data(dd);
+    // Written into _wizardDropdownText[idx] (persistent, not a local
+    // temporary) since lv_dropdown_set_text() just stores the pointer
+    // it's given rather than copying -- closed control keeps showing
+    // just the code, not LVGL's default of the full selected option
+    // text (code AND description).
+    self->_wizardDropdownText[idx] = wizardDropdownCode(get_selected_str(dd));
+    lv_dropdown_set_text(dd, self->_wizardDropdownText[idx].c_str());
+    self->insertMdiWord(self->_wizardDropdownText[idx]);
+}
+
+void TabletGui::onCommandDropdownChanged(lv_event_t* e) {
+    auto*     self = static_cast<TabletGui*>(lv_event_get_user_data(e));
+    lv_obj_t* dd   = lv_event_get_target_obj(e);
+    int       idx  = (int)(intptr_t)lv_obj_get_user_data(dd);
+    self->_wizardDropdownText[idx] = wizardDropdownCode(get_selected_str(dd));
+    lv_dropdown_set_text(dd, self->_wizardDropdownText[idx].c_str());
+    self->insertMdiWord(self->_wizardDropdownText[idx]);
+    self->updateWizardFields(self->_wizardDropdownText[idx]);
+}
+
+void TabletGui::updateWizardFields(const std::string& word) {
+    // Deliberately a subset for starters -- easy to extend once this
+    // shape is confirmed to fit/work (e.g. G38.n's probe-away variants,
+    // P words for dwell/coolant, L words for G10, etc.).
+    static const std::map<std::string, std::string> fieldsFor = {
+        { "G0", "XYZA" },        { "G1", "XYZAF" },   { "G2", "XYZAFIJKR" }, { "G3", "XYZAFIJKR" },
+        { "G38.2", "XYZF" },     { "G38.3", "XYZF" },  { "G38.4", "XYZF" },   { "G38.5", "XYZF" },
+        { "M3", "S" },           { "M4", "S" },
+        // G4 P<seconds>. G92/G92.1 set/clear the current position as
+        // any of the given axes -- no P/L involved. G28/G28.1/G30/G30.1
+        // (predefined position) take no parameters here (a first-cut
+        // simplification -- they can optionally carry an intermediate
+        // point's axis words, but going straight there is the common
+        // case). G10 L2/L20 (set a WCS's offset) need P to pick which
+        // WCS (1-6, i.e. G54-G59) plus the axis values.
+        { "G4", "P" },
+        { "G92", "XYZA" },       { "G92.1", "" },
+        { "G28", "" },           { "G28.1", "" },
+        { "G30", "" },           { "G30.1", "" },
+        { "G10 L2", "XYZAP" },   { "G10 L20", "XYZAP" },
+    };
+    auto        it     = fieldsFor.find(word);
+    std::string active = it != fieldsFor.end() ? it->second : "";
+    for (int i = 0; i < 12; i++) {
+        bool show = active.find(kWizardFieldLetters[i][0]) != std::string::npos;
+        set_flag(_wizardFieldBtns[i], LV_OBJ_FLAG_HIDDEN, !show);
+    }
+}
+
+void TabletGui::onWizardFieldClick(lv_event_t* e) {
+    auto* self = static_cast<TabletGui*>(lv_event_get_user_data(e));
+    int   idx  = (int)(intptr_t)lv_obj_get_user_data(lv_event_get_target_obj(e));
+
+    // Insert the letter straight into whichever MDI box the keyboard is
+    // already bound to, then switch to the numeric map *without*
+    // rebinding -- the digits that follow land right after it in the
+    // same box, same as if they'd been typed on the GCode map.
+    lv_obj_t* box = lv_keyboard_get_textarea(self->_mdiKeyboard);
+    if (box) {
+        lv_textarea_add_text(box, kWizardFieldLetters[idx]);
+    }
+    lv_keyboard_set_mode(self->_mdiKeyboard, LV_KEYBOARD_MODE_NUMBER);
+}
+
+// Handles the OK/keyboard-icon keys of _mdiKeyboard's built-in
+// LV_KEYBOARD_MODE_NUMBER map -- reading the clicked button directly,
+// the same way lv_keyboard_def_event_cb() does internally, rather than
+// via LV_EVENT_READY/CANCEL (that didn't reach the intended target
+// reliably when a separate value-holding field was involved).
+void TabletGui::onMdiKeyboardChanged(lv_event_t* e) {
+    auto* self = static_cast<TabletGui*>(lv_event_get_user_data(e));
+    if (lv_keyboard_get_mode(self->_mdiKeyboard) != LV_KEYBOARD_MODE_NUMBER) {
+        return;  // GCode mode: nothing extra to do here.
+    }
+    uint32_t btn_id = lv_keyboard_get_selected_button(self->_mdiKeyboard);
+    if (btn_id == LV_BUTTONMATRIX_BUTTON_NONE) {
+        return;
+    }
+    const char* txt = lv_keyboard_get_button_text(self->_mdiKeyboard, btn_id);
+    if (!txt) {
+        return;
+    }
+    if (strcmp(txt, LV_SYMBOL_OK) == 0) {
+        lv_obj_t* box = lv_keyboard_get_textarea(self->_mdiKeyboard);
+        if (box) {
+            lv_textarea_add_char(box, ' ');
+        }
+        lv_keyboard_set_mode(self->_mdiKeyboard, LV_KEYBOARD_MODE_USER_1);
+    } else if (strcmp(txt, LV_SYMBOL_KEYBOARD) == 0) {
+        // Cancel: just switch back, no trailing space -- whatever
+        // digits were already typed stay in the MDI box as-is.
+        lv_keyboard_set_mode(self->_mdiKeyboard, LV_KEYBOARD_MODE_USER_1);
+    }
 }
 
 void TabletGui::showMdiPane() {

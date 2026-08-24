@@ -551,6 +551,46 @@ private:
     static void onMdiCloseClick(lv_event_t* e);
     static void onMdiBoxFocused(lv_event_t* e);
     static void onMdiPlayClick(lv_event_t* e);
+    // Modal-group selector dropdowns (G20/G21, G90/G91, G17-G19,
+    // G53-G59.3) below the keyboard -- inserts the picked word into
+    // whichever box the keyboard is currently bound to.
+    void        insertMdiWord(const std::string& word);
+    static void onModalDropdownChanged(lv_event_t* e);
+
+    // ---- Wizard command strip (Motion/Probing/Spindle/Coolant), below
+    // the modal-group strip -- like the modal dropdowns, picking a word
+    // inserts it, but also shows/hides the subset of X Y Z A F I J K R S
+    // fields relevant to that word (see updateWizardFields()'s table).
+    // Deliberately a subset for starters (e.g. no P/Q/L words yet) --
+    // easy to extend once this shape is confirmed to fit/work.
+    //
+    // Each field is a plain letter button (not an editable field of its
+    // own): tapping one inserts its letter directly into whichever MDI
+    // box _mdiKeyboard is currently bound to, then switches the shared
+    // keyboard to LV_KEYBOARD_MODE_NUMBER (LVGL's built-in numeric map
+    // -- no custom map/ctrl_map needed, unlike LV_KEYBOARD_MODE_USER_1)
+    // *without rebinding it* -- so the digits that follow go straight
+    // into the same MDI box, right after the letter. OK/keyboard-icon
+    // are read directly in onMdiKeyboardChanged() (registered on
+    // _mdiKeyboard itself, the same way lv_keyboard_def_event_cb() reads
+    // the clicked button internally): OK appends a trailing space and
+    // switches back to GCode mode, the keyboard icon just switches back
+    // without adding anything.
+    // Indices 0-3 are the axes row (X Y Z A); 4-11 are the params row
+    // (F I J K R S P L) -- see buildMdi()'s addFieldRow() calls.
+    static constexpr const char* kWizardFieldLetters[12] = { "X", "Y", "Z", "A", "F", "I", "J", "K", "R", "S", "P", "L" };
+    std::array<lv_obj_t*, 12> _wizardFieldBtns {};
+    // Backing storage for the 9 modal-group/command dropdowns' closed-
+    // control text (see wizardDropdownCode()) -- lv_dropdown_set_text()
+    // just stores the pointer it's given rather than copying, so the
+    // string handed to it has to outlive the call; a local temporary's
+    // .c_str() would dangle the moment the function returns. Indexed via
+    // each dropdown's own user_data (set in buildMdi()).
+    std::array<std::string, 9> _wizardDropdownText;
+    void        updateWizardFields(const std::string& word);
+    static void onCommandDropdownChanged(lv_event_t* e);
+    static void onWizardFieldClick(lv_event_t* e);
+    static void onMdiKeyboardChanged(lv_event_t* e);
 
     // ---- DRO formatting / units (gui.py's in_inches()/format_dro()/etc.) ----
     bool        in_inches() const;
