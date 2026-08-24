@@ -852,6 +852,8 @@ void TabletGui::onMenuChanged(lv_event_t* e) {
         self->sendRealtimeChar('\x18');
     } else if (name == "Spindle") {
         self->showSpindlePane();
+    } else if (name == "MDI") {
+        self->showMdiPane();
     }
 }
 
@@ -1553,6 +1555,7 @@ void TabletGui::build(lv_obj_t* screen) {
     y = buildToolpath(screen, y);
     y = buildMessages(screen, y);
     buildSpindle(screen);
+    buildMdi(screen);
     buildNumpad(screen);
     finishStartup(screen);
 }
@@ -1575,7 +1578,7 @@ int TabletGui::buildRunBar(lv_obj_t* screen, int y) {
     set_left_button(nullptr, LV_SYMBOL_PLAY, RunAction::None);
     set_right_button(nullptr, LV_SYMBOL_STOP, RunAction::None);
 
-    _ddmenu = make_dropdown(_run_area, 681, 11, 111, 50, "Home\nProbe\nUnlock\nReset\nSpindle", _f28, false);
+    _ddmenu = make_dropdown(_run_area, 681, 11, 111, 50, "Home\nProbe\nUnlock\nReset\nSpindle\nMDI", _f28, false);
     lv_dropdown_set_text(_ddmenu, "Menu");
     lv_obj_add_event_cb(_ddmenu, &TabletGui::onMenuChanged, LV_EVENT_VALUE_CHANGED, this);
 
@@ -2206,6 +2209,167 @@ void TabletGui::onM4Click(lv_event_t* e) {
 
 void TabletGui::onM5Click(lv_event_t* e) {
     static_cast<TabletGui*>(lv_event_get_user_data(e))->sendCommand("M5");
+}
+
+// ============================================================================
+// MDI pane (4 GCode-line boxes + Play, with a shared on-screen keyboard
+// laid out for GCode -- opened from the dropdown menu's "MDI" item).
+// ============================================================================
+
+namespace {
+    // A-Z, 0-9, and only the punctuation GCode actually uses -- FluidNC's
+    // expression syntax needs the bracket/arithmetic characters, not just
+    // "." and "-" for negative numbers. Everything else a normal keyboard
+    // has (@ ! $ ^ & * etc.) is simply absent, not just de-emphasized.
+    // One flat custom map/mode -- no upper/lower/special-mode switching:
+    // case doesn't matter in GCode and there's nothing else worth
+    // switching to.
+    const char* const mdiKeyboardMap[] = {
+        ".", "-", "+", "(", ")", "[", "]", "%", "#", "=", "\n",
+        "1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "\n",
+        "Q", "W", "E", "R", "T", "Y", "U", "I", "O", "P", "\n",
+        "A", "S", "D", "F", "G", "H", "J", "K", "L", "\n",
+        "Z", "X", "C", "V", "B", "N", "M", LV_SYMBOL_BACKSPACE, "\n",
+        LV_SYMBOL_LEFT, " ", LV_SYMBOL_RIGHT, "",
+    };
+
+    // lv_keyboard_set_map() needs a real ctrl_map, not nullptr --
+    // lv_keyboard_update_ctrl_map() unconditionally memcpy()s btn_cnt
+    // entries out of whatever's stored for the mode, so a null map
+    // crashes on the very first mode switch/refresh. One entry per
+    // real button above (10+9+8+10+10+3 = 50; "\n" separators and the
+    // final "" terminator don't count), all equal width.
+    const lv_buttonmatrix_ctrl_t mdiKeyboardCtrlMap[50] = {
+        LV_BUTTONMATRIX_CTRL_WIDTH_1, LV_BUTTONMATRIX_CTRL_WIDTH_1, LV_BUTTONMATRIX_CTRL_WIDTH_1, LV_BUTTONMATRIX_CTRL_WIDTH_1, LV_BUTTONMATRIX_CTRL_WIDTH_1, LV_BUTTONMATRIX_CTRL_WIDTH_1, LV_BUTTONMATRIX_CTRL_WIDTH_1, LV_BUTTONMATRIX_CTRL_WIDTH_1, LV_BUTTONMATRIX_CTRL_WIDTH_1, LV_BUTTONMATRIX_CTRL_WIDTH_1,  // .-+()[]%#=
+        LV_BUTTONMATRIX_CTRL_WIDTH_1, LV_BUTTONMATRIX_CTRL_WIDTH_1, LV_BUTTONMATRIX_CTRL_WIDTH_1, LV_BUTTONMATRIX_CTRL_WIDTH_1, LV_BUTTONMATRIX_CTRL_WIDTH_1, LV_BUTTONMATRIX_CTRL_WIDTH_1, LV_BUTTONMATRIX_CTRL_WIDTH_1, LV_BUTTONMATRIX_CTRL_WIDTH_1, LV_BUTTONMATRIX_CTRL_WIDTH_1, LV_BUTTONMATRIX_CTRL_WIDTH_1,  // 1234567890
+        LV_BUTTONMATRIX_CTRL_WIDTH_1, LV_BUTTONMATRIX_CTRL_WIDTH_1, LV_BUTTONMATRIX_CTRL_WIDTH_1, LV_BUTTONMATRIX_CTRL_WIDTH_1, LV_BUTTONMATRIX_CTRL_WIDTH_1, LV_BUTTONMATRIX_CTRL_WIDTH_1, LV_BUTTONMATRIX_CTRL_WIDTH_1, LV_BUTTONMATRIX_CTRL_WIDTH_1, LV_BUTTONMATRIX_CTRL_WIDTH_1, LV_BUTTONMATRIX_CTRL_WIDTH_1,  // QWERTYUIOP
+        LV_BUTTONMATRIX_CTRL_WIDTH_1, LV_BUTTONMATRIX_CTRL_WIDTH_1, LV_BUTTONMATRIX_CTRL_WIDTH_1, LV_BUTTONMATRIX_CTRL_WIDTH_1, LV_BUTTONMATRIX_CTRL_WIDTH_1, LV_BUTTONMATRIX_CTRL_WIDTH_1, LV_BUTTONMATRIX_CTRL_WIDTH_1, LV_BUTTONMATRIX_CTRL_WIDTH_1, LV_BUTTONMATRIX_CTRL_WIDTH_1,  // ASDFGHJKL
+        LV_BUTTONMATRIX_CTRL_WIDTH_1, LV_BUTTONMATRIX_CTRL_WIDTH_1, LV_BUTTONMATRIX_CTRL_WIDTH_1, LV_BUTTONMATRIX_CTRL_WIDTH_1, LV_BUTTONMATRIX_CTRL_WIDTH_1, LV_BUTTONMATRIX_CTRL_WIDTH_1, LV_BUTTONMATRIX_CTRL_WIDTH_1, LV_BUTTONMATRIX_CTRL_WIDTH_1,  // ZXCVBNM + backspace
+        LV_BUTTONMATRIX_CTRL_WIDTH_1, LV_BUTTONMATRIX_CTRL_WIDTH_1, LV_BUTTONMATRIX_CTRL_WIDTH_1,  // left, space, right
+    };
+}
+
+void TabletGui::buildMdi(lv_obj_t* screen) {
+    static constexpr int panel_margin     = 10;
+    static constexpr int panel_top_margin = kRunBarH + 6;
+    int                  panel_w          = WIDTH - panel_margin * 2;
+    int                  panel_h          = lv_obj_get_height(screen) - panel_top_margin - panel_margin;
+    _mdiPanel                             = make_area(_overlay, panel_margin, panel_top_margin, panel_w, panel_h, _theme.numpad_bg);
+    lv_obj_remove_flag(_mdiPanel, LV_OBJ_FLAG_SCROLLABLE);
+
+    make_area(_mdiPanel, 0, 0, panel_w, kExpandTopRowH, _theme.files_bg);
+    lv_obj_t* mdiTitle = make_label(_mdiPanel, 12, 8, 200, kExpandTopRowH - 16, "MDI", _f28);
+    lv_obj_set_style_text_color(mdiTitle, lv_color_black(), 0);
+    make_button(LV_SYMBOL_DOWN, _mdiPanel, panel_w - kMessagesBtnSize - 8, 8, kMessagesBtnSize, kMessagesBtnSize, _f24,
+                &TabletGui::onMdiCloseClick);
+
+    static constexpr int rowH   = 56;
+    static constexpr int rowGap = 10;
+    static constexpr int playW  = 64;
+    static constexpr int boxX   = 20;
+    int                  boxW   = panel_w - boxX * 2 - playW - 8;
+
+    for (int i = 0; i < 4; i++) {
+        int       y   = kExpandTopRowH + 12 + i * (rowH + rowGap);
+        lv_obj_t* box = lv_textarea_create(_mdiPanel);
+        lv_textarea_set_one_line(box, true);
+        lv_obj_set_pos(box, boxX, y);
+        lv_obj_set_size(box, boxW, rowH);
+        lv_obj_set_scrollbar_mode(box, LV_SCROLLBAR_MODE_OFF);
+        lv_obj_set_style_text_font(box, _f24, 0);
+        lv_obj_set_style_bg_color(box, _theme.highlight_bg, 0);
+        lv_obj_set_style_text_color(box, _theme.fg, 0);
+        lv_obj_set_style_border_color(box, _theme.border_color, 0);
+        // Default cursor style has too little contrast against
+        // highlight_bg (dark blue) -- a solid white block cursor is
+        // visible regardless of what's behind it.
+        lv_obj_set_style_bg_color(box, lv_color_white(), LV_PART_CURSOR);
+        lv_obj_set_style_bg_opa(box, LV_OPA_COVER, LV_PART_CURSOR);
+        // Tapping a box (not just typing into it) is what retargets the
+        // shared keyboard -- see onMdiBoxFocused().
+        lv_obj_add_event_cb(box, &TabletGui::onMdiBoxFocused, LV_EVENT_CLICKED, this);
+        _mdiBoxes[i] = box;
+
+        // The Play button's user_data is the box it sends, not an index
+        // -- see onMdiPlayClick().
+        lv_obj_t* playBtn = lv_obj_get_parent(
+            make_button(LV_SYMBOL_PLAY, _mdiPanel, boxX + boxW + 8, y, playW, rowH, _f24, &TabletGui::onMdiPlayClick));
+        lv_obj_set_user_data(playBtn, box);
+    }
+
+    // Unlike _numEntry, lv_keyboard_set_textarea() lets one keyboard
+    // instance retarget which box it types into without moving itself,
+    // so it just lives at a fixed spot below the 4 boxes. Sized to a
+    // fixed per-row height (not stretched to fill the rest of the
+    // panel) -- lv_buttonmatrix divides whatever height it's given
+    // evenly across all 6 rows, and filling the whole remaining panel
+    // made every button too tall and the pane look bottom-heavy.
+    static constexpr int kbRowH = 44;
+    int                  kbY    = kExpandTopRowH + 12 + 4 * (rowH + rowGap) + 8;
+    int                  kbH    = 6 * kbRowH;
+    _mdiKeyboard = lv_keyboard_create(_mdiPanel);
+    // lv_keyboard_create() sets LV_ALIGN_BOTTOM_MID as a persistent
+    // local style (lv_obj_align() -> lv_obj_set_style_align()) -- like
+    // border width/color (see NumEntry's highlight border comment),
+    // local styles are re-applied on every layout pass and win over a
+    // plain lv_obj_set_pos() regardless of call order, so without
+    // clearing it here the keyboard snaps back to the bottom of
+    // _mdiPanel (which is much taller than the keyboard itself) instead
+    // of staying where set_pos below puts it.
+    lv_obj_set_style_align(_mdiKeyboard, LV_ALIGN_TOP_LEFT, 0);
+    lv_keyboard_set_map(_mdiKeyboard, LV_KEYBOARD_MODE_USER_1, mdiKeyboardMap, mdiKeyboardCtrlMap);
+    lv_keyboard_set_mode(_mdiKeyboard, LV_KEYBOARD_MODE_USER_1);
+    lv_keyboard_set_popovers(_mdiKeyboard, false);
+    lv_obj_set_pos(_mdiKeyboard, boxX, kbY);
+    lv_obj_set_size(_mdiKeyboard, panel_w - boxX * 2, kbH);
+    lv_keyboard_set_textarea(_mdiKeyboard, _mdiBoxes[0]);
+
+    // Match Numpad's own look: a transparent/borderless outer widget
+    // (LV_PART_MAIN) sitting on the panel's own numpad_bg background
+    // (already set by make_area() above), with each individual key
+    // (LV_PART_ITEMS) styled like Numpad's makeBasicButton() clickable
+    // buttons -- _theme.bg fill, a thin _theme.border_color border --
+    // instead of LVGL's own default keyboard theme.
+    lv_obj_set_style_bg_opa(_mdiKeyboard, 0, LV_PART_MAIN);
+    lv_obj_set_style_border_width(_mdiKeyboard, 0, LV_PART_MAIN);
+    lv_obj_set_style_pad_all(_mdiKeyboard, 4, LV_PART_MAIN);
+    lv_obj_set_style_bg_color(_mdiKeyboard, _theme.bg, LV_PART_ITEMS);
+    lv_obj_set_style_bg_opa(_mdiKeyboard, LV_OPA_COVER, LV_PART_ITEMS);
+    lv_obj_set_style_border_color(_mdiKeyboard, _theme.border_color, LV_PART_ITEMS);
+    lv_obj_set_style_border_width(_mdiKeyboard, _theme.border_width, LV_PART_ITEMS);
+    lv_obj_set_style_radius(_mdiKeyboard, _theme.radius, LV_PART_ITEMS);
+    lv_obj_set_style_text_color(_mdiKeyboard, _theme.fg, LV_PART_ITEMS);
+    lv_obj_set_style_text_font(_mdiKeyboard, _f20, LV_PART_ITEMS);
+
+    lv_obj_add_flag(_mdiPanel, LV_OBJ_FLAG_HIDDEN);
+}
+
+void TabletGui::showMdiPane() {
+    lv_obj_remove_flag(_mdiPanel, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_move_foreground(_overlay);
+    lv_obj_move_foreground(_mdiPanel);
+}
+
+void TabletGui::hideMdiPane() {
+    lv_obj_add_flag(_mdiPanel, LV_OBJ_FLAG_HIDDEN);
+}
+
+void TabletGui::onMdiCloseClick(lv_event_t* e) {
+    static_cast<TabletGui*>(lv_event_get_user_data(e))->hideMdiPane();
+}
+
+void TabletGui::onMdiBoxFocused(lv_event_t* e) {
+    auto* self = static_cast<TabletGui*>(lv_event_get_user_data(e));
+    lv_keyboard_set_textarea(self->_mdiKeyboard, lv_event_get_target_obj(e));
+}
+
+void TabletGui::onMdiPlayClick(lv_event_t* e) {
+    auto*       self = static_cast<TabletGui*>(lv_event_get_user_data(e));
+    lv_obj_t*   box   = static_cast<lv_obj_t*>(lv_obj_get_user_data(lv_event_get_target_obj(e)));
+    const char* text  = lv_textarea_get_text(box);
+    if (text && *text) {
+        self->sendCommand(text);
+    }
 }
 
 void TabletGui::buildNumpad(lv_obj_t* screen) {

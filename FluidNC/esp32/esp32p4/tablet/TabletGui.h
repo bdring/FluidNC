@@ -524,6 +524,28 @@ private:
     static void onM4Click(lv_event_t* e);
     static void onM5Click(lv_event_t* e);
 
+    // ---- MDI pane (4 send-a-line-of-GCode boxes, each with a Play
+    // button, sharing one on-screen keyboard laid out for GCode --
+    // opened via the dropdown menu's "MDI" item, same shape as the
+    // Spindle pane) ----
+    // Box contents are scratch only -- nothing here persists across a
+    // reboot ("let's start with the keyboard"; a GCode wizard and
+    // whatever persistence it needs is later work).
+    // Unlike _numEntry (reparented per-attach because several different
+    // fields on different panes share it), lv_keyboard's own
+    // lv_keyboard_set_textarea() already lets one keyboard instance
+    // retarget which textarea it types into without moving itself, so
+    // it just lives permanently inside _mdiPanel.
+    lv_obj_t*                _mdiPanel    = nullptr;
+    std::array<lv_obj_t*, 4> _mdiBoxes {};
+    lv_obj_t*                _mdiKeyboard = nullptr;
+    void        buildMdi(lv_obj_t* screen);
+    void        showMdiPane();
+    void        hideMdiPane();
+    static void onMdiCloseClick(lv_event_t* e);
+    static void onMdiBoxFocused(lv_event_t* e);
+    static void onMdiPlayClick(lv_event_t* e);
+
     // ---- DRO formatting / units (gui.py's in_inches()/format_dro()/etc.) ----
     bool        in_inches() const;
     static bool is_rotary(char axis);
