@@ -819,9 +819,9 @@ void TabletGui::selectFilesystem(const std::string& root) {
 }
 
 void TabletGui::updateFsButtons() {
-    bool isSd = _fsRoot == "/sd";
-    lv_obj_set_style_bg_color(_fsSdBtn, isSd ? _theme.highlight_bg : _theme.bg, 0);
-    lv_obj_set_style_bg_color(_fsLocalfsBtn, isSd ? _theme.bg : _theme.highlight_bg, 0);
+    lv_obj_set_style_bg_color(_fsSdBtn, _fsRoot == "/sd" ? _theme.highlight_bg : _theme.bg, 0);
+    lv_obj_set_style_bg_color(_fsLocalfsBtn, _fsRoot == "/localfs" ? _theme.highlight_bg : _theme.bg, 0);
+    lv_obj_set_style_bg_color(_fsMacrosBtn, _fsRoot == "/macros" ? _theme.highlight_bg : _theme.bg, 0);
 }
 
 void TabletGui::onFsSdClick(lv_event_t* e) {
@@ -830,6 +830,10 @@ void TabletGui::onFsSdClick(lv_event_t* e) {
 
 void TabletGui::onFsLocalfsClick(lv_event_t* e) {
     static_cast<TabletGui*>(lv_event_get_user_data(e))->selectFilesystem("/localfs");
+}
+
+void TabletGui::onFsMacrosClick(lv_event_t* e) {
+    static_cast<TabletGui*>(lv_event_get_user_data(e))->selectFilesystem("/macros");
 }
 
 void TabletGui::showFilePreviewPlaceholder(const std::string& name) {
@@ -1466,6 +1470,8 @@ int TabletGui::buildFiles(lv_obj_t* screen, int y) {
     _fsSdBtn = lv_obj_get_parent(make_button("/sd", _files_bar, 4, 4, kFsBtnW, kFsRowH - 8, _f20, &TabletGui::onFsSdClick));
     _fsLocalfsBtn =
         lv_obj_get_parent(make_button("/localfs", _files_bar, kFsBtnW + 8, 4, kFsBtnW, kFsRowH - 8, _f20, &TabletGui::onFsLocalfsClick));
+    _fsMacrosBtn = lv_obj_get_parent(
+        make_button("/macros", _files_bar, 2 * (kFsBtnW + 4) + 4, 4, kFsBtnW, kFsRowH - 8, _f20, &TabletGui::onFsMacrosClick));
     updateFsButtons();
 
     int table_y = kFsRowH;
@@ -1563,6 +1569,8 @@ void TabletGui::expandFiles() {
     lv_obj_set_pos(_fsSdBtn, 8, 8);
     lv_obj_set_parent(_fsLocalfsBtn, _filesPanel);
     lv_obj_set_pos(_fsLocalfsBtn, kFsBtnW + 12, 8);
+    lv_obj_set_parent(_fsMacrosBtn, _filesPanel);
+    lv_obj_set_pos(_fsMacrosBtn, 2 * (kFsBtnW + 4) + 8, 8);
 
     set_flag(_filesExpandBtn, LV_OBJ_FLAG_HIDDEN, true);
     lv_obj_remove_flag(_filesPanel, LV_OBJ_FLAG_HIDDEN);
@@ -1592,6 +1600,8 @@ void TabletGui::shrinkFiles() {
     lv_obj_set_pos(_fsSdBtn, 4, 4);
     lv_obj_set_parent(_fsLocalfsBtn, _files_bar);
     lv_obj_set_pos(_fsLocalfsBtn, kFsBtnW + 8, 4);
+    lv_obj_set_parent(_fsMacrosBtn, _files_bar);
+    lv_obj_set_pos(_fsMacrosBtn, 2 * (kFsBtnW + 4) + 4, 4);
 
     set_flag(_filesExpandBtn, LV_OBJ_FLAG_HIDDEN, false);
     // See shrinkMessages()'s comment: lv_obj_set_parent() draws the

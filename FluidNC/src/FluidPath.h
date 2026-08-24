@@ -20,6 +20,12 @@ struct Volume {
 // other's memory as if it were its own type.
 extern Volume SDVolume;
 extern Volume LocalFS;
+// Unlike SDVolume/LocalFS, whose prefix is only known once the real
+// underlying filesystem is mounted (see localfs_mount()/sd_mount()),
+// MacrosFS's prefix is the mount point of its own VFS driver (see
+// Driver/macrofs.h) -- fixed and known up front, so it's set directly at
+// definition rather than by a mount function.
+extern Volume MacrosFS;
 
 // Helper class to manage SD card mount/unmount lifecycle
 class SDMountState {

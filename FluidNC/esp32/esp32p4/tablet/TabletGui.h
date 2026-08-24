@@ -386,17 +386,23 @@ private:
     int          _dirLevel = 0;
     std::string  _loadedFile;
 
-    // Filesystem selector (SD / LocalFS radio-style buttons above the
-    // "Files in ..." stripe) -- _fsRoot is the root dirUp() returns to at
-    // the top of a filesystem, and what selectFilesystem() switches
-    // _dirName to.
+    // Filesystem selector (SD / LocalFS / Macros radio-style buttons
+    // above the "Files in ..." stripe) -- _fsRoot is the root dirUp()
+    // returns to at the top of a filesystem, and what selectFilesystem()
+    // switches _dirName to. "/macros" is the read-only pseudo-filesystem
+    // from Driver/macrofs.h -- browsing/previewing/running it works the
+    // same as SD/LocalFS with no code here needing to know the
+    // difference, since it's a real mounted Volume (see FluidPath.h's
+    // MacrosFS).
     lv_obj_t*   _fsSdBtn      = nullptr;
     lv_obj_t*   _fsLocalfsBtn = nullptr;
+    lv_obj_t*   _fsMacrosBtn  = nullptr;
     std::string _fsRoot       = "/sd";
     void        selectFilesystem(const std::string& root);
     void        updateFsButtons();
     static void onFsSdClick(lv_event_t* e);
     static void onFsLocalfsClick(lv_event_t* e);
+    static void onFsMacrosClick(lv_event_t* e);
 
     void requestFileList();
     void dirDown(const std::string& name);
