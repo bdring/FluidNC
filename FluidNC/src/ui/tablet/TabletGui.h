@@ -144,7 +144,7 @@ private:
     void handle_json(const std::string& msg) override;
 
     // ---- FluidNCJsonCallback ----
-    void onFilesList(const std::vector<FileInfo>& files) override;
+    void onFilesList(const std::vector<FileInfo>& files, const std::string& error) override;
     void onFileLines(int firstLine, const std::vector<std::string>& lines, const std::string& path,
                       const std::string& error) override;
 
@@ -290,8 +290,18 @@ private:
     // Height of the filesystem-selector row above _filestable/_gcode --
     // shared between buildFiles() and shrinkFiles(), which both need to
     // know where the docked tables start.
-    static constexpr int kFsRowH = 44;
-    static constexpr int kFsBtnW = 140;  // shared with expandFiles()/shrinkFiles()
+    static constexpr int kFsRowH     = 44;
+    static constexpr int kFsBtnW     = 140;  // shared with expandFiles()/shrinkFiles()
+    static constexpr int kFilterAllBtnW   = 60;  // shared with expandFiles()/shrinkFiles()
+    static constexpr int kFilterGcodeBtnW = 80;  // shared with expandFiles()/shrinkFiles()
+    // Combined width of the All+GCode pair, right-aligned (not simply
+    // appended after /sd//localfs//macros) so it reads as a visually
+    // separate control, not a fourth fs-selector option.
+    static constexpr int kFilterGroupW = kFilterAllBtnW + 4 + kFilterGcodeBtnW;
+    // Wider than the 8px gap elsewhere in this row -- GCode sits right
+    // next to the expand/shrink button, and a fat-fingered tap meant for
+    // one shouldn't land on the other.
+    static constexpr int kFilterGroupGap = 15;
 
     // ---- Widget-building helpers (gui.py's make_area/basic_button/etc.) ----
     lv_obj_t* make_area(lv_obj_t* parent, int x, int y, int w, int h, lv_color_t color);
@@ -482,9 +492,42 @@ private:
     std::string _fsRoot       = "/sd";
     void        selectFilesystem(const std::string& root);
     void        updateFsButtons();
+    lv_obj_t*   fsButtonFor(const std::string& root);
     static void onFsSdClick(lv_event_t* e);
     static void onFsLocalfsClick(lv_event_t* e);
     static void onFsMacrosClick(lv_event_t* e);
+
+    // General mechanism (not a per-filesystem special case): a listing
+    // failure is what determines whether a root's button is offered at
+    // all, since that's the same condition ($Files/ListGCode='s "No
+    // volume"/"Bad path" -- see onFilesList()'s error parameter) that
+    // would make the filesystem unusable through this UI regardless of
+    // *why* (never mounted, like /macros off ESP32; card removed; etc.).
+    // Probed once at boot (see build()'s call to probeNextFs()) so a
+    // never-working root's button is hidden before the user ever sees
+    // it, not just after they tap it and hit an error.
+    enum class FsProbeStep { Sd, Localfs, Macros, Done };
+    FsProbeStep _fsProbeStep = FsProbeStep::Sd;
+    void        probeNextFs();
+    void        advanceFsProbe(bool success);
+
+    // "All"/"GCode" radio-style pair (same highlight-the-active-one
+    // pattern as the fs selector above, not a single toggle button
+    // showing a destination -- with only one button, "GCode" reads
+    // ambiguously as either "GCode files are showing" or "tap for GCode
+    // files", depending on which state you're picture it in). Switches
+    // requestFileList() between $Files/ListGCode= (extension-filtered,
+    // the original/default behavior) and $SD/ListJSON= (every file,
+    // unfiltered -- see requestFileList()'s comment on why that command
+    // works for /localfs//macros too, not just /sd) -- both tagged
+    // "FilesList" the same way, so onFilesList()/the JSON parser don't
+    // need to know or care which one a listing came from.
+    bool        _showAllFiles  = false;
+    lv_obj_t*   _filterAllBtn  = nullptr;
+    lv_obj_t*   _filterGcodeBtn = nullptr;
+    void        updateFilterButtons();
+    static void onFilterAllClick(lv_event_t* e);
+    static void onFilterGcodeClick(lv_event_t* e);
 
     void requestFileList();
     void dirDown(const std::string& name);

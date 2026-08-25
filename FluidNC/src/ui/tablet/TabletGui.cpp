@@ -1017,7 +1017,13 @@ namespace {
 }
 
 void TabletGui::requestFileList() {
-    sendCommand("$Files/ListGCode=" + _dirName);
+    // $SD/ListJSON= is the "carrier" for the all-files case regardless of
+    // which root is actually being browsed -- FluidPath's canonPath()
+    // routes on the explicit /sd//localfs//macros prefix already present
+    // in _dirName, overriding whichever Volume the command's own default
+    // is, the same way $Files/ListGCode= (SDVolume's default) already
+    // works for all three roots today.
+    sendCommand((_showAllFiles ? "$SD/ListJSON=" : "$Files/ListGCode=") + _dirName);
 }
 
 void TabletGui::dirDown(const std::string& name) {
@@ -1057,6 +1063,69 @@ void TabletGui::updateFsButtons() {
     lv_obj_set_style_bg_color(_fsMacrosBtn, _fsRoot == "/macros" ? _theme.highlight_bg : _theme.bg, 0);
 }
 
+lv_obj_t* TabletGui::fsButtonFor(const std::string& root) {
+    if (root == "/sd") {
+        return _fsSdBtn;
+    }
+    if (root == "/localfs") {
+        return _fsLocalfsBtn;
+    }
+    return _fsMacrosBtn;
+}
+
+// One-time boot probe (see build()'s initial call and _fsProbeStep's
+// comment): steps through /sd, /localfs, /macros in turn, each via the
+// exact same $Files/ListGCode= request requestFileList() already sends
+// for real use, relying on onFilesList()/onFilesListError() to tell
+// success from failure and advance to the next root.
+void TabletGui::probeNextFs() {
+    switch (_fsProbeStep) {
+        case FsProbeStep::Sd:
+            _fsRoot = "/sd";
+            break;
+        case FsProbeStep::Localfs:
+            _fsRoot = "/localfs";
+            break;
+        case FsProbeStep::Macros:
+            _fsRoot = "/macros";
+            break;
+        case FsProbeStep::Done:
+            return;
+    }
+    _dirName  = _fsRoot;
+    _dirLevel = 0;
+    requestFileList();
+}
+
+void TabletGui::advanceFsProbe(bool success) {
+    set_flag(fsButtonFor(_fsRoot), LV_OBJ_FLAG_HIDDEN, !success);
+    switch (_fsProbeStep) {
+        case FsProbeStep::Sd:
+            _fsProbeStep = FsProbeStep::Localfs;
+            break;
+        case FsProbeStep::Localfs:
+            _fsProbeStep = FsProbeStep::Macros;
+            break;
+        case FsProbeStep::Macros:
+        case FsProbeStep::Done:
+            _fsProbeStep = FsProbeStep::Done;
+            break;
+    }
+    if (_fsProbeStep == FsProbeStep::Done) {
+        // Back to /sd for the real initial listing the user actually
+        // sees -- even if /sd's own probe just failed, this at least
+        // shows the resulting error in the normal (non-probing) way
+        // rather than leaving the panel silently empty.
+        _fsRoot   = "/sd";
+        _dirName  = _fsRoot;
+        _dirLevel = 0;
+        updateFsButtons();
+        requestFileList();
+        return;
+    }
+    probeNextFs();
+}
+
 void TabletGui::onFsSdClick(lv_event_t* e) {
     static_cast<TabletGui*>(lv_event_get_user_data(e))->selectFilesystem("/sd");
 }
@@ -1067,6 +1136,35 @@ void TabletGui::onFsLocalfsClick(lv_event_t* e) {
 
 void TabletGui::onFsMacrosClick(lv_event_t* e) {
     static_cast<TabletGui*>(lv_event_get_user_data(e))->selectFilesystem("/macros");
+}
+
+// Same highlight-the-active-one pattern as updateFsButtons() -- a single
+// toggle button showing the mode a tap *switches to* was tried first, but
+// reads ambiguously ("GCode" could mean "GCode files are showing" or "tap
+// for GCode files", depending which state you assume you're in).
+void TabletGui::updateFilterButtons() {
+    lv_obj_set_style_bg_color(_filterAllBtn, _showAllFiles ? _theme.highlight_bg : _theme.bg, 0);
+    lv_obj_set_style_bg_color(_filterGcodeBtn, _showAllFiles ? _theme.bg : _theme.highlight_bg, 0);
+}
+
+void TabletGui::onFilterAllClick(lv_event_t* e) {
+    auto* self = static_cast<TabletGui*>(lv_event_get_user_data(e));
+    if (self->_showAllFiles) {
+        return;
+    }
+    self->_showAllFiles = true;
+    self->updateFilterButtons();
+    self->requestFileList();
+}
+
+void TabletGui::onFilterGcodeClick(lv_event_t* e) {
+    auto* self = static_cast<TabletGui*>(lv_event_get_user_data(e));
+    if (!self->_showAllFiles) {
+        return;
+    }
+    self->_showAllFiles = false;
+    self->updateFilterButtons();
+    self->requestFileList();
 }
 
 void TabletGui::showFilePreviewPlaceholder(const std::string& name) {
@@ -1234,7 +1332,33 @@ void TabletGui::onFilesTableChanged(lv_event_t* e) {
     }
 }
 
-void TabletGui::onFilesList(const std::vector<FileInfo>& files) {
+void TabletGui::onFilesList(const std::vector<FileInfo>& files, const std::string& error) {
+    // Mid-probe (see _fsProbeStep's comment): this response is just a
+    // pass/fail signal for whichever root probeNextFs() just asked
+    // about, not something to show -- advancing re-requests the next
+    // root (or, once done, /sd's real listing, which reaches here again
+    // with _fsProbeStep already Done and falls through below). error and
+    // files arrive together (see FluidNCJsonCallback::onFilesList()'s
+    // comment for why), so there's no risk of treating this as success
+    // and only discovering the failure a call later, unlike an earlier
+    // version of this that split them into two callbacks.
+    if (_fsProbeStep != FsProbeStep::Done) {
+        advanceFsProbe(error.empty());
+        return;
+    }
+    if (!error.empty()) {
+        // Reactive case, during normal use (not the boot probe): only a
+        // root-level failure means the filesystem itself is unusable
+        // (e.g. an SD card pulled mid-session) -- a bad path a few
+        // directories deep just means that subfolder is gone, not that
+        // /sd as a whole is, so it doesn't hide the /sd button the same
+        // way.
+        if (_dirLevel == 0) {
+            set_flag(fsButtonFor(_fsRoot), LV_OBJ_FLAG_HIDDEN, true);
+        }
+        add_message("Cannot list " + _dirName + ": " + error);
+        return;
+    }
     int toprows = _dirLevel ? 2 : 1;
     lv_table_set_row_count(_filestable, toprows + files.size());
     lv_table_set_cell_ctrl(_filestable, 0, 0, LV_TABLE_CELL_CTRL_MERGE_RIGHT);
@@ -1839,6 +1963,21 @@ int TabletGui::buildFiles(lv_obj_t* screen, int y) {
         make_button("/macros", _files_bar, 2 * (kFsBtnW + 4) + 4, 4, kFsBtnW, kFsRowH - 8, _f20, &TabletGui::onFsMacrosClick));
     updateFsButtons();
 
+    // GCode-filtered ($Files/ListGCode=, the default) vs every file
+    // ($SD/ListJSON=, see requestFileList()) -- flush right (an 8px gap
+    // before _filesExpandBtn, built below) rather than tacked on right
+    // after /macros, so it reads as its own control, not a fourth fs
+    // choice. Reparented alongside the fs selector on expand/shrink (see
+    // expandFiles()/shrinkFiles()), each keeping its own row's own
+    // right-aligned position since the expanded panel's width (and its
+    // own top-right shrink button) differ from the docked bar's.
+    int dockedFilterX = (WIDTH - kFsRowH + 4) - kFilterGroupGap - kFilterGroupW;
+    _filterAllBtn      = lv_obj_get_parent(
+        make_button("All", _files_bar, dockedFilterX, 4, kFilterAllBtnW, kFsRowH - 8, _f20, &TabletGui::onFilterAllClick));
+    _filterGcodeBtn = lv_obj_get_parent(make_button("GCode", _files_bar, dockedFilterX + kFilterAllBtnW + 4, 4, kFilterGcodeBtnW,
+                                                     kFsRowH - 8, _f20, &TabletGui::onFilterGcodeClick));
+    updateFilterButtons();
+
     int table_y = kFsRowH;
     int table_h = files_bar_h - kFsRowH;
     _filesDockH = table_h;
@@ -1936,6 +2075,13 @@ void TabletGui::expandFiles() {
     lv_obj_set_pos(_fsLocalfsBtn, kFsBtnW + 12, 8);
     lv_obj_set_parent(_fsMacrosBtn, _filesPanel);
     lv_obj_set_pos(_fsMacrosBtn, 2 * (kFsBtnW + 4) + 8, 8);
+    // Flush right against _filesShrinkBtn (built below, top-right of this
+    // same strip), same reasoning as buildFiles()'s docked position.
+    int expandedFilterX = (panel_w - kMessagesBtnSize - 8) - kFilterGroupGap - kFilterGroupW;
+    lv_obj_set_parent(_filterAllBtn, _filesPanel);
+    lv_obj_set_pos(_filterAllBtn, expandedFilterX, 8);
+    lv_obj_set_parent(_filterGcodeBtn, _filesPanel);
+    lv_obj_set_pos(_filterGcodeBtn, expandedFilterX + kFilterAllBtnW + 4, 8);
 
     set_flag(_filesExpandBtn, LV_OBJ_FLAG_HIDDEN, true);
     lv_obj_remove_flag(_filesPanel, LV_OBJ_FLAG_HIDDEN);
@@ -1967,6 +2113,13 @@ void TabletGui::shrinkFiles() {
     lv_obj_set_pos(_fsLocalfsBtn, kFsBtnW + 8, 4);
     lv_obj_set_parent(_fsMacrosBtn, _files_bar);
     lv_obj_set_pos(_fsMacrosBtn, 2 * (kFsBtnW + 4) + 4, 4);
+    // Flush right against _filesExpandBtn, matching buildFiles()'s
+    // initial docked position (this is that same position, restored).
+    int dockedFilterX = (WIDTH - kFsRowH + 4) - kFilterGroupGap - kFilterGroupW;
+    lv_obj_set_parent(_filterAllBtn, _files_bar);
+    lv_obj_set_pos(_filterAllBtn, dockedFilterX, 4);
+    lv_obj_set_parent(_filterGcodeBtn, _files_bar);
+    lv_obj_set_pos(_filterGcodeBtn, dockedFilterX + kFilterAllBtnW + 4, 4);
 
     set_flag(_filesExpandBtn, LV_OBJ_FLAG_HIDDEN, false);
     // See shrinkMessages()'s comment: lv_obj_set_parent() draws the
@@ -2404,7 +2557,8 @@ void TabletGui::buildMdi(lv_obj_t* screen) {
     // mostly program flow (M0/M1/M2/M30/dwell), hence the name.
     addCommandDropdown("Program",
                         "G4 - Dwell\nM0 - Stop\nM1 - Opt Stop\nM2 - End\nM30 - End+Rewind\nM6 - Tool Change");
-    addCommandDropdown("Spindle", "M3 - CW\nM4 - CCW\nM5 - Off");
+    addCommandDropdown("Spindle",
+                        "M3 - CW\nM4 - CCW\nM5 - Off\nG43.1 - Tool Offset\nG49 - Cancel Offset");
     addCommandDropdown("Coolant", "M7 - Mist\nM7.1 - Mist Alt\nM8 - Flood\nM8.1 - Flood Alt\nM9 - Off");
 
     // ---- Wizard field rows: Target (X Y Z A), Feedrate (F), Center
@@ -2574,6 +2728,10 @@ void TabletGui::updateWizardFields(const std::string& word) {
         // logic below for the label text.
         { "G38.2", "XYZFP" },    { "G38.3", "XYZFP" }, { "G38.4", "XYZFP" },  { "G38.5", "XYZFP" },
         { "M3", "S" },           { "M4", "S" },
+        // G43.1 sets a dynamic tool length offset from the given axis
+        // value(s) (typically just Z, but any axis is valid); G49
+        // cancels it and takes no parameters.
+        { "G43.1", "XYZA" },     { "G49", "" },
         // G4 P<seconds>. G92/G92.1 set/clear the current position as
         // any of the given axes -- no P/L involved. G28/G28.1/G30/G30.1
         // (predefined position) take no parameters here (a first-cut
@@ -2752,7 +2910,10 @@ void TabletGui::finishStartup(lv_obj_t* screen) {
     // poll()'s _starting branch sends the first status report once
     // `config` is actually ready.
     sendCommand("");  // flush junk
-    requestFileList();
+    // Probes /sd, /localfs, /macros in turn (see _fsProbeStep's comment)
+    // before showing the real, initial listing -- not a plain
+    // requestFileList() here.
+    probeNextFs();
     set_disconnected_state();
 
     add_message("Welcome to FluidNC");

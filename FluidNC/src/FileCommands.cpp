@@ -349,7 +349,18 @@ static Error listFilesystemJSON(const Volume& fs, const char* value, Authenticat
         auto      space = stdfs::space(fpath);
         auto      iter  = stdfs::directory_iterator { fpath };
 
-        JSONencoder j(&out);
+        // Tagged the same way listGCodeFiles() is, so line-multiplexed
+        // channels (UartChannel/LCDChannel -- see their out_acked()
+        // overrides) wrap this in "[JSON:FilesList:...]", letting a
+        // pendant/the tablet UI's JSON parser (which only recognizes that
+        // bracketed form) consume this unfiltered listing the same way it
+        // already consumes ListGCode's. Harmless for $SD/ListJSON's
+        // existing WebUI/ESP210 callers: HTTP/Telnet/WebSocket channels
+        // (WebClient/TelnetClient/WSChannel) all ignore the tag in their
+        // own out_acked() (WebClient's explicitly does; Telnet/WS don't
+        // override it at all, falling back to the same no-op base), so
+        // this doesn't change what those callers receive.
+        JSONencoder j(&out, "FilesList");
         j.begin();
 
         j.begin_array("files");

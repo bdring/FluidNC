@@ -30,10 +30,12 @@ void FluidNCJsonParser::parse_line(const std::string& json) {
 }
 
 void FluidNCJsonParser::InitialListener::startDocument() {
-    _currentKey = "";
-    _cmd        = "";
-    _argument   = "";
-    _status     = "ok";
+    _currentKey         = "";
+    _cmd                = "";
+    _argument           = "";
+    _status             = "ok";
+    _error              = "";
+    _owner._sawFilesList = false;
 }
 
 void FluidNCJsonParser::InitialListener::key(String key) {
@@ -55,12 +57,9 @@ void FluidNCJsonParser::InitialListener::value(String value) {
         _argument = v;
     } else if (_currentKey == "status") {
         _status = v;
+    } else if (_currentKey == "error") {
+        _error = v;
     }
-    // "error" is recognized (matching the Python original) but not
-    // dispatched anywhere yet: gui.py never wired up an error callback
-    // either (InitialListener.setCallback(onError) is commented out
-    // there too). Add an onError() to FluidNCJsonCallback when something
-    // actually needs it.
     _currentKey = "";
 }
 
@@ -97,7 +96,12 @@ void FluidNCJsonParser::FilesListListener::endArray() {
         }
         return a.name < b.name;
     });
-    _owner._callback.onFilesList(_fileVector);
+    // Handed off rather than reported directly -- see InitialListener::
+    // endDocument()'s comment for why onFilesList() itself fires from
+    // there, once "error" (a top-level member parsed after this array
+    // closes) is known too.
+    _owner._pendingFiles = _fileVector;
+    _owner._sawFilesList  = true;
     _owner.toInitialListener();
 }
 

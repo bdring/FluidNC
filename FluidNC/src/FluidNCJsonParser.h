@@ -41,7 +41,16 @@ struct FileInfo {
 
 class FluidNCJsonCallback {
 public:
-    virtual void onFilesList(const std::vector<FileInfo>& files) {}
+    // error is non-empty (and files meaningless, always empty) when the
+    // requested root/directory doesn't actually work (see
+    // listGCodeFiles()/FileCommands.cpp's "No volume"/"Bad path").
+    // Deliberately one callback, not files-then-separately-error: the
+    // "files" array always closes (which is when a value would otherwise
+    // be available to report) before "error" is parsed, so reporting
+    // them separately would mean acting on "success" first and finding
+    // out about the failure a moment later -- same reason onFileLines()
+    // below bundles its error with the data instead of splitting them.
+    virtual void onFilesList(const std::vector<FileInfo>& files, const std::string& error) {}
     // error is non-empty (and lines/path meaningless) when fileShowSome()
     // (FileCommands.cpp) couldn't open the requested file.
     virtual void onFileLines(int firstLine, const std::vector<std::string>& lines, const std::string& path,
@@ -77,11 +86,15 @@ public:
 private:
     // Swaps the active listener on _parser when it sees a "files" or
     // "file_lines" key at the top level, mirroring the Python
-    // InitialListener. Everything else (cmd/argument/status/error) is
-    // tracked but currently unused, since gui.py never wired up an error
-    // callback either (InitialListener.setCallback(onError) is
-    // commented out there too) -- kept for fidelity/future use, not
-    // dead-code creep.
+    // InitialListener. cmd/argument/status are tracked but currently
+    // unused (kept for fidelity/future use, not dead-code creep). "error"
+    // is captured here (it's a top-level member, parsed after "files"
+    // closes and control returns here -- see FilesListListener::
+    // endArray()) and combined with whatever files FilesListListener saw
+    // (_owner._pendingFiles/_owner._sawFilesList) into one onFilesList()
+    // call, fired from here at the true end of the document rather than
+    // from FilesListListener at the end of the array, specifically so it
+    // fires only once "error" is already known one way or the other.
     class InitialListener : public JsonListener {
     public:
         explicit InitialListener(FluidNCJsonParser& owner) : _owner(owner) {}
@@ -101,7 +114,12 @@ private:
         // that handles a top-level array/object switches back to
         // InitialListener as part of its own completion handling, before
         // the library checks whether the document is fully closed).
-        void endDocument() override { _owner._documentComplete = true; }
+        void endDocument() override {
+            if (_owner._sawFilesList) {
+                _owner._callback.onFilesList(_owner._pendingFiles, _error);
+            }
+            _owner._documentComplete = true;
+        }
         void startArray() override {}
         void startObject() override {}
 
@@ -111,6 +129,7 @@ private:
         std::string         _cmd;
         std::string         _argument;
         std::string         _status = "ok";
+        std::string         _error;
     };
 
     class FilesListListener : public JsonListener {
@@ -163,6 +182,11 @@ private:
     JsonStreamingParser _parser;
     FluidNCJsonCallback& _callback;
     bool                 _documentComplete = false;
+    // Set by FilesListListener::endArray(), read by InitialListener::
+    // endDocument() -- see its comment for why onFilesList() fires from
+    // there instead of directly from endArray().
+    std::vector<FileInfo> _pendingFiles;
+    bool                   _sawFilesList = false;
 
     InitialListener   _initialListener { *this };
     FilesListListener _filesListListener { *this };
