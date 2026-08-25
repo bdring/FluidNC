@@ -1,7 +1,7 @@
 #include "UartChannel.h"
 
 #ifdef FLUIDNC_LCD_DISPLAY
-#    include "LCDChannel.h"
+#    include "ui/LCDChannel.h"
 #endif
 
 // TODO: switch to native USB (OTG2.0 HS) CDC once the board's console

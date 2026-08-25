@@ -7,7 +7,7 @@
 // cncjs/gcode-interpreter/gcode-parser). It tracks just enough modal
 // state (motion mode, plane, units, distance mode, G92 offset) to turn
 // G0/G1/G2/G3 lines into line and arc segments for a toolpath preview --
-// see ToolpathDisplayer (esp32/esp32p4/tablet/ToolpathDisplayer.h) for
+// see ToolpathDisplayer (src/ui/tablet/ToolpathDisplayer.h) for
 // what actually draws them. #<param> expressions (ToolpathExpression.h)
 // and O-word flow control (ToolpathFlowControl.h) are fully supported,
 // each with its own isolated state per Toolpath instance -- see
