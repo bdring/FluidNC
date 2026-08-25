@@ -55,8 +55,6 @@ void setup() {
 
         log_info("FluidNC " << git_info << " " << git_url);
 
-        log_info("PSRAM found:" << psramFound() << " size:" << ESP.getPsramSize() << " free:" << ESP.getFreePsram());
-
         if (localfs_mount()) {
             log_info("Local filesystem is " << LocalFS.prefix);
         }
