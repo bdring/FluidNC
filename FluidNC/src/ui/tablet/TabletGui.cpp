@@ -2405,7 +2405,7 @@ namespace {
     // case doesn't matter in GCode and there's nothing else worth
     // switching to.
     const char* const mdiKeyboardMap[] = {
-        ".", "-", "+", "(", ")", "[", "]", "%", "#", "=", "\n",
+        ".", "-", "+", "(", ")", "[", "]", "#", "=", "_", ">", "\n",
         "1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "\n",
         "Q", "W", "E", "R", "T", "Y", "U", "I", "O", "P", "\n",
         "A", "S", "D", "F", "G", "H", "J", "K", "L", "\n",
@@ -2417,10 +2417,14 @@ namespace {
     // lv_keyboard_update_ctrl_map() unconditionally memcpy()s btn_cnt
     // entries out of whatever's stored for the mode, so a null map
     // crashes on the very first mode switch/refresh. One entry per
-    // real button above (10+9+8+10+10+3 = 50; "\n" separators and the
-    // final "" terminator don't count), all equal width.
-    const lv_buttonmatrix_ctrl_t mdiKeyboardCtrlMap[50] = {
-        LV_BUTTONMATRIX_CTRL_WIDTH_1, LV_BUTTONMATRIX_CTRL_WIDTH_1, LV_BUTTONMATRIX_CTRL_WIDTH_1, LV_BUTTONMATRIX_CTRL_WIDTH_1, LV_BUTTONMATRIX_CTRL_WIDTH_1, LV_BUTTONMATRIX_CTRL_WIDTH_1, LV_BUTTONMATRIX_CTRL_WIDTH_1, LV_BUTTONMATRIX_CTRL_WIDTH_1, LV_BUTTONMATRIX_CTRL_WIDTH_1, LV_BUTTONMATRIX_CTRL_WIDTH_1,  // .-+()[]%#=
+    // real button above (11+10+10+9+8+3 = 51; "\n" separators and the
+    // final "" terminator don't count), all equal width. "%" dropped --
+    // GCode only uses it as a file start/end delimiter, meaningless for
+    // a single MDI line. "_" and ">" added (named parameters, e.g.
+    // #<_motion_mode> -- the "<" itself comes from _mdiParamBtn, see its
+    // declaration, but nothing else can close the bracket).
+    const lv_buttonmatrix_ctrl_t mdiKeyboardCtrlMap[51] = {
+        LV_BUTTONMATRIX_CTRL_WIDTH_1, LV_BUTTONMATRIX_CTRL_WIDTH_1, LV_BUTTONMATRIX_CTRL_WIDTH_1, LV_BUTTONMATRIX_CTRL_WIDTH_1, LV_BUTTONMATRIX_CTRL_WIDTH_1, LV_BUTTONMATRIX_CTRL_WIDTH_1, LV_BUTTONMATRIX_CTRL_WIDTH_1, LV_BUTTONMATRIX_CTRL_WIDTH_1, LV_BUTTONMATRIX_CTRL_WIDTH_1, LV_BUTTONMATRIX_CTRL_WIDTH_1, LV_BUTTONMATRIX_CTRL_WIDTH_1,  // .-+()[]#=_>
         LV_BUTTONMATRIX_CTRL_WIDTH_1, LV_BUTTONMATRIX_CTRL_WIDTH_1, LV_BUTTONMATRIX_CTRL_WIDTH_1, LV_BUTTONMATRIX_CTRL_WIDTH_1, LV_BUTTONMATRIX_CTRL_WIDTH_1, LV_BUTTONMATRIX_CTRL_WIDTH_1, LV_BUTTONMATRIX_CTRL_WIDTH_1, LV_BUTTONMATRIX_CTRL_WIDTH_1, LV_BUTTONMATRIX_CTRL_WIDTH_1, LV_BUTTONMATRIX_CTRL_WIDTH_1,  // 1234567890
         LV_BUTTONMATRIX_CTRL_WIDTH_1, LV_BUTTONMATRIX_CTRL_WIDTH_1, LV_BUTTONMATRIX_CTRL_WIDTH_1, LV_BUTTONMATRIX_CTRL_WIDTH_1, LV_BUTTONMATRIX_CTRL_WIDTH_1, LV_BUTTONMATRIX_CTRL_WIDTH_1, LV_BUTTONMATRIX_CTRL_WIDTH_1, LV_BUTTONMATRIX_CTRL_WIDTH_1, LV_BUTTONMATRIX_CTRL_WIDTH_1, LV_BUTTONMATRIX_CTRL_WIDTH_1,  // QWERTYUIOP
         LV_BUTTONMATRIX_CTRL_WIDTH_1, LV_BUTTONMATRIX_CTRL_WIDTH_1, LV_BUTTONMATRIX_CTRL_WIDTH_1, LV_BUTTONMATRIX_CTRL_WIDTH_1, LV_BUTTONMATRIX_CTRL_WIDTH_1, LV_BUTTONMATRIX_CTRL_WIDTH_1, LV_BUTTONMATRIX_CTRL_WIDTH_1, LV_BUTTONMATRIX_CTRL_WIDTH_1, LV_BUTTONMATRIX_CTRL_WIDTH_1,  // ASDFGHJKL
@@ -2659,6 +2663,21 @@ void TabletGui::buildMdi(lv_obj_t* screen) {
     static constexpr int kbRowH = 44;
     int                  kbH    = 6 * kbRowH;
     int                  kbY    = panel_h - kbH - 12;
+    // A strip to the right of the keyboard itself for the "#"/"<" quick-
+    // insert button (see _mdiParamLabel's declaration) -- only present
+    // (and only the keyboard narrowed to make room for it) in NUMBER
+    // mode; GCode mode gets the keyboard's full width and the button
+    // hidden, since GCode mode's own map already has "#"/"_" and doesn't
+    // need this button at all. Starts in GCode mode (see
+    // lv_keyboard_set_mode(..., LV_KEYBOARD_MODE_USER_1) below).
+    static constexpr int kSideBtnW = 90;
+    _mdiKeyboardFullW              = panel_w - boxX * 2;
+    _mdiKeyboardNumW               = _mdiKeyboardFullW - kSideBtnW - kWizardFieldGap;
+    int sideX                      = boxX + _mdiKeyboardNumW + kWizardFieldGap;
+    _mdiParamLabel                 = make_button("#", _mdiPanel, sideX, kbY, kSideBtnW, kbH, _f28, &TabletGui::onMdiParamClick);
+    _mdiParamBtn                   = lv_obj_get_parent(_mdiParamLabel);
+    lv_obj_add_flag(_mdiParamBtn, LV_OBJ_FLAG_HIDDEN);
+
     _mdiKeyboard                = lv_keyboard_create(_mdiPanel);
     // lv_keyboard_create() sets LV_ALIGN_BOTTOM_MID as a persistent
     // local style (lv_obj_align() -> lv_obj_set_style_align()) -- like
@@ -2675,7 +2694,7 @@ void TabletGui::buildMdi(lv_obj_t* screen) {
     lv_keyboard_set_mode(_mdiKeyboard, LV_KEYBOARD_MODE_USER_1);
     lv_keyboard_set_popovers(_mdiKeyboard, false);
     lv_obj_set_pos(_mdiKeyboard, boxX, kbY);
-    lv_obj_set_size(_mdiKeyboard, panel_w - boxX * 2, kbH);
+    lv_obj_set_size(_mdiKeyboard, _mdiKeyboardFullW, kbH);
     lv_keyboard_set_textarea(_mdiKeyboard, _mdiBoxes[0]);
 
     // Match Numpad's own look: a transparent/borderless outer widget
@@ -2849,6 +2868,19 @@ void TabletGui::updateWizardFields(const std::string& word) {
     }
 }
 
+// Single place that switches _mdiKeyboard between GCode and NUMBER mode
+// (called from onWizardFieldClick(), onMdiKeyboardChanged()'s OK/cancel
+// handling, and onMdiParamClick() below) -- keeps the keyboard's mode,
+// its width, _mdiParamBtn's visibility, and _mdiParamLabel's text all in
+// sync, since NUMBER mode is the only one that needs the side button (or
+// the room next to the keyboard for it) at all.
+void TabletGui::setMdiNumberMode(bool numberMode) {
+    lv_keyboard_set_mode(_mdiKeyboard, numberMode ? LV_KEYBOARD_MODE_NUMBER : LV_KEYBOARD_MODE_USER_1);
+    lv_obj_set_width(_mdiKeyboard, numberMode ? _mdiKeyboardNumW : _mdiKeyboardFullW);
+    set_flag(_mdiParamBtn, LV_OBJ_FLAG_HIDDEN, !numberMode);
+    lv_label_set_text(_mdiParamLabel, "#");
+}
+
 void TabletGui::onWizardFieldClick(lv_event_t* e) {
     auto* self = static_cast<TabletGui*>(lv_event_get_user_data(e));
     int   idx  = (int)(intptr_t)lv_obj_get_user_data(lv_event_get_target_obj(e));
@@ -2861,7 +2893,26 @@ void TabletGui::onWizardFieldClick(lv_event_t* e) {
     if (box) {
         lv_textarea_add_text(box, kWizardFieldLetters[idx]);
     }
-    lv_keyboard_set_mode(self->_mdiKeyboard, LV_KEYBOARD_MODE_NUMBER);
+    self->setMdiNumberMode(true);
+}
+
+// See _mdiParamLabel's declaration: first tap inserts "#" and flips the
+// label to "<" for a possible second tap (needed for a named parameter,
+// #<name>, rather than a plain numbered one like #5161). The second tap
+// inserts "<" and switches back to the full GCode keyboard, since typing
+// the name itself needs letters/"_" that NUMBER mode has no room for.
+void TabletGui::onMdiParamClick(lv_event_t* e) {
+    auto*     self   = static_cast<TabletGui*>(lv_event_get_user_data(e));
+    bool      isHash = strcmp(lv_label_get_text(self->_mdiParamLabel), "#") == 0;
+    lv_obj_t* box    = lv_keyboard_get_textarea(self->_mdiKeyboard);
+    if (box) {
+        lv_textarea_add_char(box, isHash ? '#' : '<');
+    }
+    if (isHash) {
+        lv_label_set_text(self->_mdiParamLabel, "<");
+    } else {
+        self->setMdiNumberMode(false);
+    }
 }
 
 // Handles the OK/keyboard-icon keys of _mdiKeyboard's built-in
@@ -2887,11 +2938,11 @@ void TabletGui::onMdiKeyboardChanged(lv_event_t* e) {
         if (box) {
             lv_textarea_add_char(box, ' ');
         }
-        lv_keyboard_set_mode(self->_mdiKeyboard, LV_KEYBOARD_MODE_USER_1);
+        self->setMdiNumberMode(false);
     } else if (strcmp(txt, LV_SYMBOL_KEYBOARD) == 0) {
         // Cancel: just switch back, no trailing space -- whatever
         // digits were already typed stay in the MDI box as-is.
-        lv_keyboard_set_mode(self->_mdiKeyboard, LV_KEYBOARD_MODE_USER_1);
+        self->setMdiNumberMode(false);
     }
 }
 

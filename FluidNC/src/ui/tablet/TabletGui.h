@@ -701,6 +701,26 @@ private:
     static void onCommandDropdownChanged(lv_event_t* e);
     static void onWizardFieldClick(lv_event_t* e);
     static void onMdiKeyboardChanged(lv_event_t* e);
+    // Quick-insert button beside _mdiKeyboard, shown only in NUMBER mode
+    // -- GCode mode (mdiKeyboardMap) already has "#" (and "["/"]"/"_",
+    // for later expression support) in its own map, but LVGL's built-in
+    // NUMBER mode (default_kb_map_num in lv_keyboard.c) has neither, nor
+    // any way to type "<" for a named parameter's #<_name> form. Starts
+    // labeled "#"; tapping it inserts "#" and flips the label to "<" for
+    // the next tap (needed for #<name> rather than a plain #5161).
+    // Tapping again inserts "<" and switches back to the full GCode
+    // keyboard, since typing the actual name needs letters/"_", which
+    // NUMBER mode has no room for either. setMdiNumberMode() (called
+    // from onWizardFieldClick()/onMdiKeyboardChanged()/this button's own
+    // handler) is the single place that enters/leaves this state, so the
+    // button's visibility, the keyboard's width, and this label always
+    // move together.
+    lv_obj_t*   _mdiParamBtn      = nullptr;  // outer widget, for show/hide
+    lv_obj_t*   _mdiParamLabel    = nullptr;  // inner label, for text
+    int         _mdiKeyboardFullW = 0;        // GCode mode: full width, button hidden
+    int         _mdiKeyboardNumW  = 0;        // NUMBER mode: narrower, button shown to its right
+    void        setMdiNumberMode(bool numberMode);
+    static void onMdiParamClick(lv_event_t* e);
 
     // ---- DRO formatting / units (gui.py's in_inches()/format_dro()/etc.) ----
     bool        in_inches() const;
