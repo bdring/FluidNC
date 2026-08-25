@@ -159,6 +159,20 @@ private:
 
     void render();  // compute bbox over _segments (projected), scale, redraw the canvas
 
+    // Small fixed-size orientation indicator, upper-left corner: three
+    // short arms from a common point showing which way X/Y/Z point on
+    // screen under the *current* view (top or oblique -- see _viewMode),
+    // labeled rather than color-coded by axis, since red/green/blue
+    // already mean first-move/other-rapid/cut for the path itself in
+    // this same canvas (see render()'s segment-drawing loop) -- reusing
+    // them per-axis here would clash with that. Drawn fresh by render()
+    // on every redraw (view-cycle tap included), using project()
+    // directly on unit vectors -- deliberately NOT xToPixel()/yToPixel(),
+    // whose _scaler/_offset are fit to the loaded path and would make
+    // this indicator grow/shrink/move with it instead of staying a
+    // constant size in a constant corner.
+    void drawAxisTripod(lv_layer_t& layer);
+
     // Repositions/clamps/recolors _toolMarker against the current
     // _scaler/_xOffset/_yOffset without recomputing them -- the tail end
     // of what moveTool() used to do inline. Split out so render() can

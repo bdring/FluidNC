@@ -361,27 +361,17 @@ void ToolpathDisplayer::render() {
     lv_draw_line_dsc_init(&dsc);
     dsc.width = 1;
 
-    // X/Y/Z axis reference lines through the origin, drawn first so the
-    // path (and the origin marker) draw on top of them. Endpoints are a
-    // world coordinate far beyond anything real (Z is only visually
-    // meaningful in oblique view -- see currentProjection()'s yz
-    // coefficient; under top view it projects to a single point at the
-    // origin and draws nothing, which is correct/expected), relying on
-    // the canvas layer's own clip area (set up by lv_canvas_init_layer()
-    // above) to cut them off at the visible edges rather than computing
-    // an exact in-bounds endpoint per axis/view.
-    constexpr double kAxisReach = 1.0e5;
-    dsc.color                   = lv_palette_main(LV_PALETTE_GREY);
-    for (const auto& axisEnd : { ToolpathPoint { kAxisReach, 0, 0 }, ToolpathPoint { 0, kAxisReach, 0 },
-                                  ToolpathPoint { 0, 0, kAxisReach } }) {
-        ToolpathPoint pa = project({ -axisEnd.x, -axisEnd.y, -axisEnd.z });
-        ToolpathPoint pb = project(axisEnd);
-        dsc.p1.x         = xToPixel(pa.x);
-        dsc.p1.y         = yToPixel(pa.y);
-        dsc.p2.x         = xToPixel(pb.x);
-        dsc.p2.y         = yToPixel(pb.y);
-        lv_draw_line(&layer, &dsc);
-    }
+    // (No X/Y/Z reference lines through the origin here anymore -- they
+    // never proved visually useful, and the version that drew them had a
+    // real bug anyway: extending a huge *world*-space coordinate through
+    // xToPixel()/yToPixel() and relying on the canvas layer's clip area
+    // to cut it off multiplies by _scaler, and for a small path -- e.g. a
+    // 10-unit test square -- _scaler is correspondingly large, so the
+    // pre-clip pixel coordinate landed in the millions, overflowing
+    // whatever fixed-point math LVGL's line rasterizer uses internally
+    // and corrupting the canvas with a stray gray wash instead of a thin
+    // line. The axis tripod (drawAxisTripod(), below) already covers
+    // orientation.)
 
     for (auto& seg : _segments) {
         ToolpathPoint pa = project(seg.a);
@@ -403,9 +393,9 @@ void ToolpathDisplayer::render() {
     ToolpathPoint origin = project({ 0, 0, 0 });
     int32_t       ox     = xToPixel(origin.x);
     int32_t       oy     = yToPixel(origin.y);
-    int32_t       r      = (int32_t)std::lround(imageWidth * _scaler * 0.04);
-    if (r < 3) {
-        r = 3;
+    int32_t       r      = (int32_t)std::lround(imageWidth * _scaler * 0.02);
+    if (r < 2) {
+        r = 2;
     }
     dsc.color = lv_palette_main(LV_PALETTE_RED);
     // Plain ints, not (float): lv_value_precise_t is int32_t here
@@ -419,6 +409,20 @@ void ToolpathDisplayer::render() {
     dsc.p2 = { lv_value_precise_t(ox), lv_value_precise_t(oy + r) };
     lv_draw_line(&layer, &dsc);
 
+    // Circle around the cross -- a classic surveyor's-benchmark fiducial
+    // shape, not just a bare cross.
+    lv_draw_arc_dsc_t arcDsc;
+    lv_draw_arc_dsc_init(&arcDsc);
+    arcDsc.color       = dsc.color;
+    arcDsc.width       = 1;
+    arcDsc.center      = { ox, oy };
+    arcDsc.radius      = (uint16_t)r;
+    arcDsc.start_angle = 0;
+    arcDsc.end_angle   = 360;
+    lv_draw_arc(&layer, &arcDsc);
+
+    drawAxisTripod(layer);
+
     lv_canvas_finish_layer(_canvas, &layer);
 
     // Re-show the tool marker at its last known position, reprojected
@@ -430,6 +434,67 @@ void ToolpathDisplayer::render() {
         lv_obj_add_flag(_toolMarker, LV_OBJ_FLAG_HIDDEN);
     }
     positionElevator();
+}
+
+void ToolpathDisplayer::drawAxisTripod(lv_layer_t& layer) {
+    constexpr int32_t kArmLen = 20;
+    // Upper-left corner; inset by kArmLen plus label clearance (not just
+    // the line length) on both edges so an arm/label pointing toward
+    // that corner -- e.g. oblique's Z, which points straight up -- still
+    // lands fully inside the canvas rather than clipping at the edge.
+    constexpr int32_t kMargin = kArmLen + 24;
+    int32_t            ox      = kMargin;
+    int32_t            oy      = kMargin;
+
+    lv_draw_line_dsc_t lineDsc;
+    lv_draw_line_dsc_init(&lineDsc);
+    lineDsc.width = 2;
+    lineDsc.color = lv_color_black();
+
+    lv_draw_label_dsc_t labelDsc;
+    lv_draw_label_dsc_init(&labelDsc);
+    labelDsc.font  = &lv_font_montserrat_14;
+    labelDsc.color = lv_color_black();
+
+    struct Axis {
+        ToolpathPoint dir;
+        const char*   label;
+    };
+    static constexpr Axis kAxes[] = {
+        { { 1, 0, 0 }, "X" },
+        { { 0, 1, 0 }, "Y" },
+        { { 0, 0, 1 }, "Z" },
+    };
+    for (const auto& axis : kAxes) {
+        // project() alone (not xToPixel()/yToPixel()) -- see this
+        // function's header comment for why the path's own _scaler must
+        // NOT apply here. The y-negation matches yToPixel()'s own
+        // (screen Y grows downward, world Y grows "up" on screen).
+        ToolpathPoint p   = project(axis.dir);
+        double         dx  = p.x;
+        double         dy  = -p.y;
+        double         len = std::hypot(dx, dy);
+
+        if (len < 1e-6) {
+            // Top view collapses Z to a point (currentProjection()'s zero
+            // z-coefficients) -- nothing to draw a line for, and no
+            // meaningful spot to label either (there's no direction to
+            // point the label away from), so skip this axis entirely.
+            continue;
+        }
+        int32_t ex = ox + (int32_t)std::lround(dx / len * kArmLen);
+        int32_t ey = oy + (int32_t)std::lround(dy / len * kArmLen);
+        lineDsc.p1 = { lv_value_precise_t(ox), lv_value_precise_t(oy) };
+        lineDsc.p2 = { lv_value_precise_t(ex), lv_value_precise_t(ey) };
+        lv_draw_line(&layer, &lineDsc);
+        // A few pixels further out than the arm's own tip, so the label
+        // doesn't sit right on top of the line's end.
+        int32_t labelX = ex + (int32_t)std::lround(dx / len * 8) - 4;
+        int32_t labelY = ey + (int32_t)std::lround(dy / len * 8) - 8;
+        labelDsc.text  = axis.label;
+        lv_area_t labelArea { labelX, labelY, labelX + 12, labelY + 16 };
+        lv_draw_label(&layer, &labelDsc, &labelArea);
+    }
 }
 
 void ToolpathDisplayer::moveTool(const ToolpathPoint& pos) {
