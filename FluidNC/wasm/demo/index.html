@@ -22,14 +22,20 @@
   #webuiPanel { margin-top: 1rem; }
   #webuiFrame { display: none; width: 100%; height: 60vh; border: 1px solid #ccc; margin-top: 0.5rem; box-sizing: border-box; }
   #webuiStatus { margin-left: 0.5rem; color: #666; }
-  /* No CSS-driven max-height/width:auto here: Emscripten's SDL sizes the
-     actual backing framebuffer to the canvas's CSS-rendered size at
-     SDL_CreateWindow time, not its width/height attributes -- constraining
-     the display size before that point silently shrinks what LVGL thinks
-     the screen resolution is, not just how big it's shown. Real panel is
-     800x1280 (portrait, taller than most browser windows), so the page is
-     just that tall too; scroll to see the rest. */
-  #canvas { border: 1px solid #ccc; margin-top: 1rem; display: block; }
+  /* Hidden until "Tablet UI" is picked from the WebUI dropdown -- but NOT
+     via display:none (on the canvas or an ancestor): Emscripten's SDL
+     reads the canvas's *CSS-rendered* size at SDL_CreateWindow time (which
+     runs at boot, regardless of what's picked in the dropdown -- LCDChannel
+     inits unconditionally, same as real hardware), not its width/height
+     attributes, and a display:none canvas (or one inside a display:none
+     ancestor) collapses to a 0x0 box at that point, same class of bug as
+     the earlier max-height/width:auto one. position:absolute + a large
+     negative offset keeps its layout box (and therefore its real 800x1280
+     size) intact while parking it off-screen and out of the page's normal
+     flow (no reserved gap); .shown resets both to bring it into view. */
+  #canvas { border: 1px solid #ccc; margin-top: 1rem; display: block; position: absolute; left: -99999px; top: 0; }
+  #canvas.shown { position: static; left: auto; }
+  #tabletUiText { display: none; }
 </style>
 </head>
 <body>
@@ -40,15 +46,11 @@
   has a minimal config.yaml and a sample, read-only SD card.  Input
   editing works the same a FluidNC running on an ESP32.
 </p>
-<h2>Tablet UI</h2>
-<p>Rendered by LVGL's own SDL driver (LCDChannel/tablet, normally
-  ESP32-P4-only hardware) -- see FluidNC/wasm/lcd_display_driver.cpp.
-  Click/drag like a touchscreen.</p>
-<canvas id="canvas" width="800" height="1280" oncontextmenu="event.preventDefault()"></canvas>
 <div id="webuiPanel">
   <label for="webuiSelect">WebUI:</label>
   <select id="webuiSelect">
     <option value="">-- none --</option>
+    <option data-tablet-ui="true">Tablet UI (LVGL/SDL)</option>
     <option data-owner="figamore" data-repo="FigUI" data-tag="v1.2.7">FigUI (figamore)</option>
     <option data-owner="michmela44" data-repo="ESP3D-WEBUI" data-tag="">ESP3D-WEBUI (michmela44)</option>
     <option data-local-file="true">Load local build file (.html/.html.gz)...</option>
@@ -56,6 +58,13 @@
   <input type="file" id="webuiFileInput" accept=".html,.gz" style="display:none">
   <span id="webuiStatus"></span>
 </div>
+<div id="tabletUiText">
+  <h2>Tablet UI</h2>
+  <p>Rendered by LVGL's own SDL driver (LCDChannel/tablet, normally
+    ESP32-P4-only hardware) -- see FluidNC/wasm/lcd_display_driver.cpp.
+    Click/drag like a touchscreen.</p>
+</div>
+<canvas id="canvas" width="800" height="1280" oncontextmenu="event.preventDefault()"></canvas>
 <!-- Commands, the WebSocket-equivalent status/response stream, and file
      operations (list/upload/download/delete/createdir) are all bridged to
      the running FluidNC instance via postMessage (see
@@ -162,6 +171,18 @@ const webuiFrame = document.getElementById('webuiFrame');
 const webuiStatus = document.getElementById('webuiStatus');
 const webuiFileInput = document.getElementById('webuiFileInput');
 const terminalEl = document.getElementById('terminal');
+const canvasEl = document.getElementById('canvas');
+const tabletUiText = document.getElementById('tabletUiText');
+
+// See #canvas's CSS comment for why this toggles position/left rather
+// than display -- FluidNC's own LVGL/SDL init (LCDChannel::init(), called
+// unconditionally at boot, same as real hardware) already rendered into
+// this canvas long before the user ever touches the dropdown; showing it
+// again later is purely a visibility change, not a (re-)init.
+function showTabletUi(show) {
+  canvasEl.classList.toggle('shown', show);
+  tabletUiText.style.display = show ? '' : 'none';
+}
 
 // Marker so WebUI-mm's targets/CNC/FluidNC/{commandTransport,wsAdapter,
 // fileTransport}.ts can tell at runtime that they're loaded inside this
@@ -211,6 +232,18 @@ webuiSelect.addEventListener('change', async () => {
   const repo = opt.dataset.repo;
   const tag = opt.dataset.tag;
   const localFile = opt.dataset.localFile;
+  const tabletUi = opt.dataset.tabletUi;
+
+  // Only one of the tablet UI canvas / WebUI iframe is shown at a time --
+  // every branch below (including the early returns) starts from this.
+  showTabletUi(!!tabletUi);
+  if (tabletUi) {
+    webuiFrame.style.display = 'none';
+    webuiFrame.src = 'about:blank';
+    terminalEl.classList.remove('terminal-compact');
+    fitTerminal();
+    return;
+  }
 
   if (!owner && !localFile) {
     webuiFrame.style.display = 'none';
