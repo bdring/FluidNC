@@ -47,6 +47,16 @@
 
 #include "esp_vfs.h"
 
+// Not declared in every ESP-IDF version this file gets built against
+// (present on the P4 envs' newer pioarduino/espressif core, absent on
+// plain esp32/esp32s3's older-pinned one) -- defining it as a no-op bit
+// when missing keeps macrofs_mount() portable; macrofs_open_p() enforces
+// read-only itself directly rather than depending on this flag's dispatcher-
+// level rejection, since it isn't available everywhere.
+#ifndef ESP_VFS_FLAG_READONLY_FS
+#    define ESP_VFS_FLAG_READONLY_FS 0
+#endif
+
 #include <cerrno>
 #include <cstdio>
 #include <cstring>
@@ -318,7 +328,15 @@ namespace {
     int macrofs_open_p(void* ctx, const char* path, int flags, int mode) {
         (void)ctx;
         (void)mode;
-        (void)flags;  // O_WRONLY/O_CREAT etc. are already rejected by the VFS dispatcher (ESP_VFS_FLAG_READONLY_FS)
+        // On IDF versions new enough to have ESP_VFS_FLAG_READONLY_FS (see
+        // macrofs_mount()'s comment), the dispatcher already rejects
+        // O_WRONLY/O_RDWR/O_CREAT before this is even called -- but check
+        // directly too rather than depending on that, since the flag isn't
+        // available everywhere this file gets built.
+        if ((flags & O_ACCMODE) != O_RDONLY) {
+            errno = EROFS;
+            return -1;
+        }
 
         const MacroEntry* m = findMacro(macroNameFromPath(path));
         if (!m) {
