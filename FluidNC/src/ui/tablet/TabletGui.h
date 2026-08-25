@@ -722,6 +722,41 @@ private:
     void        setMdiNumberMode(bool numberMode);
     static void onMdiParamClick(lv_event_t* e);
 
+    // "Numbered Parameter"/"Named Parameter" dropdown overlay -- sits on
+    // top of the modal-group/command dropdown grid built earlier in
+    // buildMdi(), covering exactly the same area, since those G-code
+    // selectors are useless while entering a single field's numeric
+    // value anyway. Only revealed by an actual "#" tap on _mdiParamBtn
+    // (see its declaration), not just by entering NUMBER mode --
+    // setMdiNumberMode() always closes it, on the way in as well as out.
+    // Offers every system-defined parameter Parameters.cpp actually
+    // implements (see buildMdi()'s
+    // numberedSysParams/namedSysParams tables) as a two-step pick: one
+    // of the two Group dropdowns names the specific value, or (for one
+    // that's really a family of up to kNumAxis values (see its
+    // declaration in TabletGui.cpp), one per axis, e.g. "G54 Offset"
+    // covering #5221-#5229) picks the group and reveals the Axis
+    // dropdown, rebuilt each time to kNumAxis -- not yet the machine's
+    // real, configured axis count, which TabletGui has no direct access
+    // to anyway (see kNumAxis's own comment). Selecting a
+    // non-axis parameter, or an axis once a group needs one, inserts the
+    // rest of the reference ("12345" or "<_name>" -- the "#" is already
+    // in the box, from the button tap that revealed these dropdowns in
+    // the first place) via insertMdiWord() and, since that completes the
+    // pick, calls setMdiNumberMode(false) to
+    // return straight to the full GCode keyboard.
+    lv_obj_t*   _mdiSysParamOverlay    = nullptr;
+    lv_obj_t*   _mdiSysNumberedDD      = nullptr;
+    lv_obj_t*   _mdiSysNumberedLabel   = nullptr;  // outer field widget, hidden alongside _mdiSysNumberedDD -- see onMdiSysParamGroupChanged()
+    lv_obj_t*   _mdiSysNamedDD         = nullptr;
+    lv_obj_t*   _mdiSysNamedLabel      = nullptr;  // outer field widget, hidden alongside _mdiSysNamedDD -- see onMdiSysParamGroupChanged()
+    lv_obj_t*   _mdiSysParamAxisDD     = nullptr;
+    lv_obj_t*   _mdiSysParamAxisLabel  = nullptr;
+    bool        _mdiSysParamIsNumbered = true;  // which of the two Group dropdowns/tables _mdiSysParamGroupIdx indexes into
+    int         _mdiSysParamGroupIdx   = 0;      // index behind _mdiSysParamAxisDD's current selection
+    static void onMdiSysParamGroupChanged(lv_event_t* e);
+    static void onMdiSysParamAxisChanged(lv_event_t* e);
+
     // ---- DRO formatting / units (gui.py's in_inches()/format_dro()/etc.) ----
     bool        in_inches() const;
     static bool is_rotary(char axis);

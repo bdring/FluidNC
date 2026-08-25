@@ -1717,6 +1717,18 @@ int TabletGui::buildRunBar(lv_obj_t* screen, int y) {
     return y + kRunBarH;
 }
 
+namespace {
+    // Number of axes this UI shows (DRO boxes in buildDroBar(), the Axis
+    // dropdown in buildMdi()'s system-parameter overlay, etc.) and their
+    // letters -- fixed for now rather than gotten from the actual
+    // machine (TabletGui only talks to the rest of FluidNC over Channel
+    // messages -- it has no C++-level access to the real, configured
+    // axis count/order), pending a different, more general way of
+    // handling this dynamically that's planned for later.
+    constexpr int        kNumAxis     = 4;
+    constexpr const char* kAxisLetters = "XYZABCUVW";  // kNumAxis is currently 4, but sized here for all 9 once that's supported
+}
+
 int TabletGui::buildDroBar(lv_obj_t* screen, int y) {
     // Taller than the original 65 to fit the MPos line DRO now shows
     // below its WPos box -- see DRO's constructor.
@@ -1733,11 +1745,10 @@ int TabletGui::buildDroBar(lv_obj_t* screen, int y) {
     int dro_width  = 140;
     int dro_start  = 96;
 
-    int n_axis    = 4;
-    int dro_pitch = (WIDTH - dro_start) / n_axis;
+    int dro_pitch = (WIDTH - dro_start) / kNumAxis;
 
-    for (const char& axis : std::string("XYZA")) {
-        _dros.push_back(new DRO(*this, _dro_area, axis, dro_start, dro_top, dro_width, dro_height));
+    for (int a = 0; a < kNumAxis; a++) {
+        _dros.push_back(new DRO(*this, _dro_area, kAxisLetters[a], dro_start, dro_top, dro_width, dro_height));
         dro_start += dro_pitch;
     }
 
@@ -2444,6 +2455,107 @@ namespace {
         auto pos = displayed.find(" - ");
         return pos == std::string::npos ? displayed : displayed.substr(0, pos);
     }
+
+    // System-defined parameters offered by buildMdi()'s
+    // _mdiSysParamOverlay -- mirrors exactly what Parameters.cpp
+    // implements: get_numbered_param()'s axis_params map (plus its two
+    // other axis-indexed special cases, last-probe-position and
+    // current-position-with-all-offsets) and get_system_param()'s
+    // work_positions/machine_positions maps and its flat if-chain of
+    // scalar names. Entries Parameters.cpp lists but doesn't really
+    // implement (unsupported_sys's always-0 stubs, and "_line", whose
+    // handler never actually sets its result) are left out -- offering
+    // them here would just teach users a parameter that silently reads
+    // back garbage. Split into two tables (numbered "#12345" references
+    // vs named "#<_name>" ones) matching the two Group dropdowns
+    // (_mdiSysNumberedDD/_mdiSysNamedDD) in buildMdi(), since a single
+    // combined list mixed two very different kinds of reference under
+    // one label.
+    struct SysParam {
+        const char* label;        // shown in the Group dropdown
+        bool        axisIndexed;  // needs a second (Axis) pick
+        int         baseId;       // numbered: baseId (+ axis, if axisIndexed)
+        const char* name;         // named: full name, or (if axisIndexed) the "_"/"_abs_" prefix an axis letter is appended to
+    };
+    const SysParam numberedSysParams[] = {
+        { "Choose", false, 0, nullptr },
+        // ---- One group of up to kNumAxis (one per axis) ----
+        { "G28 Position", true, 5161, nullptr },
+        { "G30 Position", true, 5181, nullptr },
+        { "G92 Offset", true, 5211, nullptr },
+        { "G54 Offset", true, 5221, nullptr },
+        { "G55 Offset", true, 5241, nullptr },
+        { "G56 Offset", true, 5261, nullptr },
+        { "G57 Offset", true, 5281, nullptr },
+        { "G58 Offset", true, 5301, nullptr },
+        { "G59 Offset", true, 5321, nullptr },
+        { "G59.1 Offset", true, 5341, nullptr },
+        { "G59.2 Offset", true, 5361, nullptr },
+        { "G59.3 Offset", true, 5381, nullptr },
+        { "Tool Length Offset", true, 5401, nullptr },
+        { "Last Probe Position", true, 5061, nullptr },
+        { "Current Position (WCS+Offsets)", true, 5420, nullptr },
+        // ---- Single value ----
+        { "Coordinate System", false, 5220, nullptr },
+        { "Selected Tool #", false, 5400, nullptr },
+    };
+    const SysParam namedSysParams[] = {
+        { "Choose", false, 0, nullptr },
+        // ---- One group of up to kNumAxis (one per axis) ----
+        { "Work Position", true, 0, "_" },
+        { "Machine Position (Abs)", true, 0, "_abs_" },
+        // ---- Single value ----
+        { "Spindle On", false, 0, "_spindle_on" },
+        { "Spindle CW", false, 0, "_spindle_cw" },
+        { "Spindle Mode (M-code)", false, 0, "_spindle_m" },
+        { "Mist Coolant", false, 0, "_mist" },
+        { "Flood Coolant", false, 0, "_flood" },
+        { "Speed Override Active", false, 0, "_speed_override" },
+        { "Feed Override Active", false, 0, "_feed_override" },
+        { "Feed Hold Active", false, 0, "_feed_hold" },
+        { "Feed Rate", false, 0, "_feed" },
+        { "Spindle RPM", false, 0, "_rpm" },
+        { "Selected Tool (named)", false, 0, "_selected_tool" },
+        { "Current Tool", false, 0, "_current_tool" },
+        { "Version Major", false, 0, "_vmajor" },
+        { "Version Minor", false, 0, "_vminor" },
+        { "Motion Mode", false, 0, "_motion_mode" },
+        { "Plane", false, 0, "_plane" },
+        { "Coordinate System", false, 0, "_coord_system" },
+        { "Metric Units Active", false, 0, "_metric" },
+        { "Imperial Units Active", false, 0, "_imperial" },
+        { "Absolute Distance Mode", false, 0, "_absolute" },
+        { "Incremental Distance Mode", false, 0, "_incremental" },
+        { "Inverse Time Feed Mode", false, 0, "_inverse_time" },
+        { "Units/Min Feed Mode", false, 0, "_units_per_minute" },
+        { "Units/Rev Feed Mode", false, 0, "_units_per_rev" },
+    };
+
+    // kAxisLetters is uppercase; named parameters use lowercase ("_x",
+    // "_abs_x") -- safe to shift by ASCII distance rather than pull in
+    // <cctype> for a single always-A-Z char.
+    char lowerAxisLetter(int axis) {
+        return static_cast<char>(kAxisLetters[axis] + ('a' - 'A'));
+    }
+
+    // Builds the "12345" or "<_name>" text for
+    // (isNumbered ? numberedSysParams : namedSysParams)[idx] -- axis is
+    // ignored unless that entry is axis-indexed. Deliberately without the
+    // leading "#": the dropdowns (_mdiSysNumberedDD/_mdiSysNamedDD) only
+    // ever show once the "#" quick-insert button has already been
+    // tapped once (see its declaration), which already inserted that
+    // "#" itself -- inserting another one here would double it up.
+    std::string sysParamRef(bool isNumbered, int idx, int axis) {
+        const SysParam& p = isNumbered ? numberedSysParams[idx] : namedSysParams[idx];
+        if (isNumbered) {
+            return std::to_string(p.baseId + (p.axisIndexed ? axis : 0));
+        }
+        std::string name = p.name;
+        if (p.axisIndexed) {
+            name += lowerAxisLetter(axis);
+        }
+        return "<" + name + ">";
+    }
 }
 
 void TabletGui::buildMdi(lv_obj_t* screen) {
@@ -2514,6 +2626,10 @@ void TabletGui::buildMdi(lv_obj_t* screen) {
     static constexpr int labelH  = 24;
     int                  modalY  = kExpandTopRowH + 12 + 4 * (rowH + rowGap) + 8;
     int                  modalX  = boxX;
+    // Captured before modalY is reused for the command dropdown row
+    // below -- _mdiSysParamOverlay (built after both rows) covers the
+    // same rectangle these two rows occupy.
+    int wizardDropdownTop = modalY;
 
     // Options are "<code> - <description>" (e.g. "G20 - Inch") -- see
     // wizardDropdownCode()'s comment for why, and why the popup list is
@@ -2583,6 +2699,76 @@ void TabletGui::buildMdi(lv_obj_t* screen) {
     addCommandDropdown("Program", "G4 - Dwell\nM0 - Stop\nM1 - Opt Stop\nM2 - End\nM30 - End+Rewind");
     addCommandDropdown("Spindle", "M3 - CW\nM4 - CCW\nM5 - Off\nM6 - Tool Change\nG43.1 - Tool Offset\nG49 - Cancel Offset");
     addCommandDropdown("Coolant", "M7 - Mist\nM7.1 - Mist Alt\nM8 - Flood\nM8.1 - Flood Alt\nM9 - Off");
+
+    // ---- System-parameter dropdowns (NUMBER mode only) ----
+    // See _mdiSysParamOverlay's declaration -- sized to exactly cover
+    // the two dropdown rows just built (modalX's own progression during
+    // addModalDropdown()'s row gives the same width addCommandDropdown()'s
+    // slightly-narrower row also fits within).
+    static constexpr int sysAreaW = 5 * ddW + 4 * ddGap;
+    int                  sysAreaH = (strip2Y + labelH + ddH) - wizardDropdownTop;
+    _mdiSysParamOverlay           = make_area(_mdiPanel, boxX, wizardDropdownTop, sysAreaW, sysAreaH, _theme.numpad_bg);
+    lv_obj_remove_flag(_mdiSysParamOverlay, LV_OBJ_FLAG_SCROLLABLE);
+
+    // Two Group dropdowns -- numbered ("#12345") and named ("#<_name>")
+    // parameters are different enough kinds of reference that mixing
+    // them into one list read poorly; each has its own placeholder as
+    // item 0, and each dropdown tags itself via user_data (1/0) so the
+    // one shared onMdiSysParamGroupChanged() handler knows which table
+    // its selected index is into.
+    static constexpr int sysNumW  = 260;
+    static constexpr int sysNameW = 260;
+    static constexpr int sysAxisW = 140;  // wide enough for "Choose" (its longest option) without crowding the dropdown arrow
+
+    // Each entry (other than the "Choose" placeholder) is prefixed with
+    // its starting parameter number -- ".." after it for a group (one
+    // per axis, e.g. "5221.. G54 Offset" for #5221-#5229), nothing after
+    // it for a single value (e.g. "5220 Coordinate System").
+    std::string numberedItems;
+    for (auto const& p : numberedSysParams) {
+        if (!numberedItems.empty()) {
+            numberedItems += "\n";
+        }
+        if (p.baseId == 0) {
+            numberedItems += p.label;
+        } else {
+            numberedItems += std::to_string(p.baseId) + (p.axisIndexed ? ".. " : " ") + p.label;
+        }
+    }
+    _mdiSysNumberedLabel = lv_obj_get_parent(make_label(_mdiSysParamOverlay, 0, 0, sysNumW, labelH, "Numbered Parameter", _f18));
+    _mdiSysNumberedDD    = make_dropdown(_mdiSysParamOverlay, 0, labelH, sysNumW, ddH, numberedItems.c_str(), _f20, true);
+    lv_obj_set_width(lv_dropdown_get_list(_mdiSysNumberedDD), sysNumW);
+    lv_obj_set_user_data(_mdiSysNumberedDD, (void*)(intptr_t)1);
+    lv_obj_add_event_cb(_mdiSysNumberedDD, &TabletGui::onMdiSysParamGroupChanged, LV_EVENT_VALUE_CHANGED, this);
+
+    int         namedX = sysNumW + ddGap;
+    std::string namedItems;
+    for (auto const& p : namedSysParams) {
+        if (!namedItems.empty()) {
+            namedItems += "\n";
+        }
+        namedItems += p.label;
+    }
+    _mdiSysNamedLabel = lv_obj_get_parent(make_label(_mdiSysParamOverlay, namedX, 0, sysNameW, labelH, "Named Parameter", _f18));
+    _mdiSysNamedDD    = make_dropdown(_mdiSysParamOverlay, namedX, labelH, sysNameW, ddH, namedItems.c_str(), _f20, true);
+    lv_obj_set_width(lv_dropdown_get_list(_mdiSysNamedDD), sysNameW);
+    lv_obj_set_user_data(_mdiSysNamedDD, (void*)(intptr_t)0);
+    lv_obj_add_event_cb(_mdiSysNamedDD, &TabletGui::onMdiSysParamGroupChanged, LV_EVENT_VALUE_CHANGED, this);
+
+    int axisX = namedX + sysNameW + ddGap;
+    _mdiSysParamAxisLabel = lv_obj_get_parent(make_label(_mdiSysParamOverlay, axisX, 0, sysAxisW, labelH, "Axis", _f18));
+    // Real options are filled in by onMdiSysParamGroupChanged() once an
+    // axis-indexed group is picked -- see its comment on why the axis
+    // count can't be known here yet.
+    _mdiSysParamAxisDD = make_dropdown(_mdiSysParamOverlay, axisX, labelH, sysAxisW, ddH, "Choose", _f20, true);
+    lv_obj_add_event_cb(_mdiSysParamAxisDD, &TabletGui::onMdiSysParamAxisChanged, LV_EVENT_VALUE_CHANGED, this);
+    lv_obj_add_flag(_mdiSysParamAxisDD, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_add_flag(_mdiSysParamAxisLabel, LV_OBJ_FLAG_HIDDEN);
+    // Hidden last, after all its content exists -- matches
+    // buildMessages()/buildSpindle()/etc.'s own pattern (build first,
+    // hide once fully constructed) rather than hiding this container
+    // before adding children to it.
+    lv_obj_add_flag(_mdiSysParamOverlay, LV_OBJ_FLAG_HIDDEN);
 
     // ---- Wizard field rows: Target (X Y Z A), Feedrate (F), Center
     // (I J K R), Turns (P, G2/G3's helical-arc repeat count), and a fifth
@@ -2870,15 +3056,31 @@ void TabletGui::updateWizardFields(const std::string& word) {
 
 // Single place that switches _mdiKeyboard between GCode and NUMBER mode
 // (called from onWizardFieldClick(), onMdiKeyboardChanged()'s OK/cancel
-// handling, and onMdiParamClick() below) -- keeps the keyboard's mode,
-// its width, _mdiParamBtn's visibility, and _mdiParamLabel's text all in
-// sync, since NUMBER mode is the only one that needs the side button (or
-// the room next to the keyboard for it) at all.
+// handling, and onMdiParamClick()/the sys-param dropdown handlers below)
+// -- keeps the keyboard's mode, its width, and _mdiParamBtn's
+// visibility/label in sync, since NUMBER mode is the only one that needs
+// either (or the room next to the keyboard for the button) at all. Also
+// always closes _mdiSysParamOverlay and resets its dropdowns -- entering
+// NUMBER mode doesn't show it (only an actual "#" tap does, see
+// onMdiParamClick()), and leaving NUMBER mode (by any path) shouldn't
+// leave it open for a field it no longer applies to.
 void TabletGui::setMdiNumberMode(bool numberMode) {
     lv_keyboard_set_mode(_mdiKeyboard, numberMode ? LV_KEYBOARD_MODE_NUMBER : LV_KEYBOARD_MODE_USER_1);
     lv_obj_set_width(_mdiKeyboard, numberMode ? _mdiKeyboardNumW : _mdiKeyboardFullW);
     set_flag(_mdiParamBtn, LV_OBJ_FLAG_HIDDEN, !numberMode);
     lv_label_set_text(_mdiParamLabel, "#");
+    set_flag(_mdiSysParamOverlay, LV_OBJ_FLAG_HIDDEN, true);
+    lv_dropdown_set_selected(_mdiSysNumberedDD, 0);
+    lv_dropdown_set_selected(_mdiSysNamedDD, 0);
+    // Un-hides whichever Group dropdown onMdiSysParamGroupChanged() may
+    // have hidden (see its comment) -- both are available again the next
+    // time this overlay opens.
+    set_flag(_mdiSysNumberedDD, LV_OBJ_FLAG_HIDDEN, false);
+    set_flag(_mdiSysNumberedLabel, LV_OBJ_FLAG_HIDDEN, false);
+    set_flag(_mdiSysNamedDD, LV_OBJ_FLAG_HIDDEN, false);
+    set_flag(_mdiSysNamedLabel, LV_OBJ_FLAG_HIDDEN, false);
+    set_flag(_mdiSysParamAxisDD, LV_OBJ_FLAG_HIDDEN, true);
+    set_flag(_mdiSysParamAxisLabel, LV_OBJ_FLAG_HIDDEN, true);
 }
 
 void TabletGui::onWizardFieldClick(lv_event_t* e) {
@@ -2896,11 +3098,13 @@ void TabletGui::onWizardFieldClick(lv_event_t* e) {
     self->setMdiNumberMode(true);
 }
 
-// See _mdiParamLabel's declaration: first tap inserts "#" and flips the
-// label to "<" for a possible second tap (needed for a named parameter,
-// #<name>, rather than a plain numbered one like #5161). The second tap
-// inserts "<" and switches back to the full GCode keyboard, since typing
-// the name itself needs letters/"_" that NUMBER mode has no room for.
+// See _mdiParamLabel's declaration: first tap inserts "#", flips the
+// label to "<", and reveals _mdiSysParamOverlay (a manual "<" typed here
+// still works for #<name>, but the dropdowns are the easier path -- see
+// their declaration -- so this is the one place that opens them). A
+// second tap of the button (now "<") inserts "<" and switches back to
+// the full GCode keyboard instead, since typing the name itself needs
+// letters/"_" that NUMBER mode has no room for.
 void TabletGui::onMdiParamClick(lv_event_t* e) {
     auto*     self   = static_cast<TabletGui*>(lv_event_get_user_data(e));
     bool      isHash = strcmp(lv_label_get_text(self->_mdiParamLabel), "#") == 0;
@@ -2910,9 +3114,72 @@ void TabletGui::onMdiParamClick(lv_event_t* e) {
     }
     if (isHash) {
         lv_label_set_text(self->_mdiParamLabel, "<");
+        set_flag(self->_mdiSysParamOverlay, LV_OBJ_FLAG_HIDDEN, false);
     } else {
         self->setMdiNumberMode(false);
     }
+}
+
+// See _mdiSysNumberedDD/_mdiSysNamedDD's declaration. Index 0 in either
+// is its own "Choose" placeholder -- picking it (or reselecting it, e.g.
+// via setMdiNumberMode()'s reset) means nothing to insert. A non-axis-
+// indexed pick inserts immediately and returns to the
+// full GCode keyboard, since that completes the pick; an axis-indexed
+// one just reveals _mdiSysParamAxisDD (rebuilt here to the machine's
+// real axis count) and waits for onMdiSysParamAxisChanged() to actually
+// insert/close -- inserting a default-axis guess here too would double
+// up with whatever the user then picks in the Axis dropdown. Shared by
+// both dropdowns -- lv_obj_get_target_obj(e)'s user_data (set in
+// buildMdi()) says which one fired and so which table idx is into.
+void TabletGui::onMdiSysParamGroupChanged(lv_event_t* e) {
+    auto*     self       = static_cast<TabletGui*>(lv_event_get_user_data(e));
+    lv_obj_t* dd         = lv_event_get_target_obj(e);
+    bool      isNumbered = (bool)(intptr_t)lv_obj_get_user_data(dd);
+    int       idx        = (int)lv_dropdown_get_selected(dd);
+
+    // Picking one clears the other -- they're mutually exclusive, and a
+    // stale selection left in the other would otherwise look live too.
+    lv_dropdown_set_selected(isNumbered ? self->_mdiSysNamedDD : self->_mdiSysNumberedDD, 0);
+
+    self->_mdiSysParamIsNumbered = isNumbered;
+    self->_mdiSysParamGroupIdx   = idx;
+    bool axisIndexed             = idx != 0 && (isNumbered ? numberedSysParams[idx] : namedSysParams[idx]).axisIndexed;
+    if (!axisIndexed) {
+        set_flag(self->_mdiSysParamAxisDD, LV_OBJ_FLAG_HIDDEN, true);
+        set_flag(self->_mdiSysParamAxisLabel, LV_OBJ_FLAG_HIDDEN, true);
+        if (idx != 0) {
+            self->insertMdiWord(sysParamRef(isNumbered, idx, 0));
+            self->setMdiNumberMode(false);
+        }
+        return;
+    }
+    // Index 0 is a "Choose" placeholder, same as the Group dropdowns --
+    // real axes start at 1, so onMdiSysParamAxisChanged() maps the
+    // selected index back by one.
+    std::string items = "Choose";
+    for (int a = 0; a < kNumAxis; a++) {
+        items += "\n";
+        items += kAxisLetters[a];
+    }
+    lv_dropdown_set_options(self->_mdiSysParamAxisDD, items.c_str());
+    lv_dropdown_set_selected(self->_mdiSysParamAxisDD, 0);
+    set_flag(self->_mdiSysParamAxisDD, LV_OBJ_FLAG_HIDDEN, false);
+    set_flag(self->_mdiSysParamAxisLabel, LV_OBJ_FLAG_HIDDEN, false);
+    // Hide the *other* Group dropdown while the Axis pick is pending --
+    // restored by setMdiNumberMode() once this selection completes (or
+    // the overlay closes some other way).
+    set_flag(isNumbered ? self->_mdiSysNamedDD : self->_mdiSysNumberedDD, LV_OBJ_FLAG_HIDDEN, true);
+    set_flag(isNumbered ? self->_mdiSysNamedLabel : self->_mdiSysNumberedLabel, LV_OBJ_FLAG_HIDDEN, true);
+}
+
+void TabletGui::onMdiSysParamAxisChanged(lv_event_t* e) {
+    auto* self = static_cast<TabletGui*>(lv_event_get_user_data(e));
+    int   sel  = (int)lv_dropdown_get_selected(self->_mdiSysParamAxisDD);
+    if (sel == 0) {  // "Choose" placeholder -- see onMdiSysParamGroupChanged()
+        return;
+    }
+    self->insertMdiWord(sysParamRef(self->_mdiSysParamIsNumbered, self->_mdiSysParamGroupIdx, sel - 1));
+    self->setMdiNumberMode(false);
 }
 
 // Handles the OK/keyboard-icon keys of _mdiKeyboard's built-in
