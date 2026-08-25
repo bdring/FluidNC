@@ -7,7 +7,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
-#include <esp_timer.h>
+#include <Arduino.h>  // millis()
 
 // ============================================================================
 // Theme (dark_theme.py)
@@ -1289,7 +1289,7 @@ void TabletGui::onFileLines(int firstLine, const std::vector<std::string>& lines
 // ============================================================================
 
 uint32_t TabletGui::milliseconds() {
-    return uint32_t(esp_timer_get_time() / 1000);
+    return millis();
 }
 
 void TabletGui::request_status_report() {

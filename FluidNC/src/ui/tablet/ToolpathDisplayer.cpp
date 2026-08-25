@@ -1,17 +1,20 @@
 #include "ToolpathDisplayer.h"
 
-#include <esp_heap_caps.h>
-
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <limits>
 
 void ToolpathDisplayer::build(lv_obj_t* parent, int x, int y, int w, int h) {
     _canvasW = w;
     _canvasH = h;
 
-    _canvasBuf = (lv_color_t*)heap_caps_malloc((size_t)w * h * sizeof(lv_color_t), MALLOC_CAP_SPIRAM);
+    // Plain malloc() rather than heap_caps_malloc(..., MALLOC_CAP_SPIRAM):
+    // this file is shared with the wasm/SDL build (no heap_caps_malloc
+    // there), and MALLOC_CAP_SPIRAM was only ever a placement preference
+    // on ESP32 anyway, not a functional requirement.
+    _canvasBuf = (lv_color_t*)malloc((size_t)w * h * sizeof(lv_color_t));
     if (!_canvasBuf) {
         return;
     }
@@ -405,11 +408,15 @@ void ToolpathDisplayer::render() {
         r = 3;
     }
     dsc.color = lv_palette_main(LV_PALETTE_RED);
-    dsc.p1    = { (float)(ox - r), (float)oy };
-    dsc.p2    = { (float)(ox + r), (float)oy };
+    // Plain ints, not (float): lv_value_precise_t is int32_t here
+    // (LV_USE_FLOAT is 0 -- see lv_conf.h), and a braced-init narrowing
+    // float->int is a hard error under Clang/Emscripten, though GCC (the
+    // P4 envs' toolchain) only warned about it.
+    dsc.p1 = { lv_value_precise_t(ox - r), lv_value_precise_t(oy) };
+    dsc.p2 = { lv_value_precise_t(ox + r), lv_value_precise_t(oy) };
     lv_draw_line(&layer, &dsc);
-    dsc.p1 = { (float)ox, (float)(oy - r) };
-    dsc.p2 = { (float)ox, (float)(oy + r) };
+    dsc.p1 = { lv_value_precise_t(ox), lv_value_precise_t(oy - r) };
+    dsc.p2 = { lv_value_precise_t(ox), lv_value_precise_t(oy + r) };
     lv_draw_line(&layer, &dsc);
 
     lv_canvas_finish_layer(_canvas, &layer);

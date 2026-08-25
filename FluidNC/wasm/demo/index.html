@@ -22,6 +22,14 @@
   #webuiPanel { margin-top: 1rem; }
   #webuiFrame { display: none; width: 100%; height: 60vh; border: 1px solid #ccc; margin-top: 0.5rem; box-sizing: border-box; }
   #webuiStatus { margin-left: 0.5rem; color: #666; }
+  /* No CSS-driven max-height/width:auto here: Emscripten's SDL sizes the
+     actual backing framebuffer to the canvas's CSS-rendered size at
+     SDL_CreateWindow time, not its width/height attributes -- constraining
+     the display size before that point silently shrinks what LVGL thinks
+     the screen resolution is, not just how big it's shown. Real panel is
+     800x1280 (portrait, taller than most browser windows), so the page is
+     just that tall too; scroll to see the rest. */
+  #canvas { border: 1px solid #ccc; margin-top: 1rem; display: block; }
 </style>
 </head>
 <body>
@@ -32,6 +40,11 @@
   has a minimal config.yaml and a sample, read-only SD card.  Input
   editing works the same a FluidNC running on an ESP32.
 </p>
+<h2>Tablet UI</h2>
+<p>Rendered by LVGL's own SDL driver (LCDChannel/tablet, normally
+  ESP32-P4-only hardware) -- see FluidNC/wasm/lcd_display_driver.cpp.
+  Click/drag like a touchscreen.</p>
+<canvas id="canvas" width="800" height="1280" oncontextmenu="event.preventDefault()"></canvas>
 <div id="webuiPanel">
   <label for="webuiSelect">WebUI:</label>
   <select id="webuiSelect">
@@ -521,7 +534,7 @@ M30
 </script>
 <script src="program.js"></script>
 <script>
-FluidNCModule().then((Module) => {
+FluidNCModule({ canvas: document.getElementById('canvas') }).then((Module) => {
   const start = Module.cwrap('fluidnc_start', null, []);
   const sendText = Module.cwrap('fluidnc_send_text', null, ['string']);
   const sendShimText = Module.cwrap('fluidnc_shim_send', null, ['string']);

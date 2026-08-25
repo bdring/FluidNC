@@ -10,9 +10,9 @@
 //
 // The tablet UI is ported at its original 800x480 pixel coordinates
 // (a deliberate scope decision -- see the project discussion this
-// commit follows from), so on this board's 1280x800 logical screen it
-// occupies the top-left region, with blank space around/below/right;
-// rescaling for the full panel is later work.
+// commit follows from), so on this board's 800x1280 logical screen it
+// occupies the top region, with blank space below; rescaling for the
+// full panel is later work.
 //
 // Compiles to nothing unless FLUIDNC_LCD_DISPLAY is defined -- see
 // platformio.ini's common_esp32p4 for which envs define it and pull in

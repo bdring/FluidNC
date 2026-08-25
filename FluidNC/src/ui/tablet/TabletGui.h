@@ -3,7 +3,7 @@
 // Ported from Tablet7's gui.py (waveshareteam Tablet7 project: a MicroPython
 // LVGL tablet UI for a 7" 800x480 panel that talks to FluidNC over UART).
 // Deliberately ported at the ORIGINAL 800x480 pixel coordinates, not
-// rescaled for our 1280x800 panel -- a scaling pass is later work. Also
+// rescaled for our 800x1280 panel -- a scaling pass is later work. Also
 // deliberately a single class mirroring gui.py's single-file, flat
 // module-level-globals structure (DRO/Numpad as nested classes here, same
 // as gui.py's DRO class and its `from numpad import Numpad`).
