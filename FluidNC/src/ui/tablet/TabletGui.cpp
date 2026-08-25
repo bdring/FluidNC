@@ -2053,7 +2053,27 @@ int TabletGui::buildFiles(lv_obj_t* screen, int y) {
     return y + files_bar_h;
 }
 
+// See the header comment on collapseExpandedPanels(): _filesPanel,
+// _messagesPanel, _spindlePanel, and _mdiPanel are mutually exclusive,
+// so each hides whichever of the other three happens to be showing
+// before showing itself.
+void TabletGui::collapseExpandedPanels() {
+    if (!lv_obj_has_flag(_filesPanel, LV_OBJ_FLAG_HIDDEN)) {
+        shrinkFiles();
+    }
+    if (!lv_obj_has_flag(_messagesPanel, LV_OBJ_FLAG_HIDDEN)) {
+        shrinkMessages();
+    }
+    if (!lv_obj_has_flag(_spindlePanel, LV_OBJ_FLAG_HIDDEN)) {
+        hideSpindlePane();
+    }
+    if (!lv_obj_has_flag(_mdiPanel, LV_OBJ_FLAG_HIDDEN)) {
+        hideMdiPane();
+    }
+}
+
 void TabletGui::expandFiles() {
+    collapseExpandedPanels();
     int panel_w = lv_obj_get_width(_filesPanel);
     int panel_h = lv_obj_get_height(_filesPanel);
     int gcode_x = panel_w / 2;
@@ -2189,6 +2209,7 @@ int TabletGui::buildMessages(lv_obj_t* screen, int y) {
 }
 
 void TabletGui::expandMessages() {
+    collapseExpandedPanels();
     int panel_w = lv_obj_get_width(_messagesPanel);
     int panel_h = lv_obj_get_height(_messagesPanel);
     lv_obj_set_parent(_messages, _messagesPanel);
@@ -2310,6 +2331,7 @@ void TabletGui::buildSpindle(lv_obj_t* screen) {
 }
 
 void TabletGui::showSpindlePane() {
+    collapseExpandedPanels();
     lv_obj_remove_flag(_spindlePanel, LV_OBJ_FLAG_HIDDEN);
     // See expandFiles()'s comment: raise the shared overlay above the
     // toolpath canvas, and this panel above its files/messages siblings.
@@ -2443,7 +2465,7 @@ void TabletGui::buildMdi(lv_obj_t* screen) {
     static constexpr int rowH   = 56;
     static constexpr int rowGap = 10;
     static constexpr int playW  = 64;
-    static constexpr int boxX   = 20;
+    static constexpr int boxX   = kWizardBoxX;
     int                  boxW   = panel_w - boxX * 2 - playW - 8;
 
     for (int i = 0; i < 4; i++) {
@@ -2554,8 +2576,8 @@ void TabletGui::buildMdi(lv_obj_t* screen) {
                        "L2 - Set WCS\nG10 L20 - Set WCS Rel");
     // Catch-all for codes that don't fit any of the other categories --
     // mostly program flow (M0/M1/M2/M30/dwell), hence the name.
-    addCommandDropdown("Program", "G4 - Dwell\nM0 - Stop\nM1 - Opt Stop\nM2 - End\nM30 - End+Rewind\nM6 - Tool Change");
-    addCommandDropdown("Spindle", "M3 - CW\nM4 - CCW\nM5 - Off\nG43.1 - Tool Offset\nG49 - Cancel Offset");
+    addCommandDropdown("Program", "G4 - Dwell\nM0 - Stop\nM1 - Opt Stop\nM2 - End\nM30 - End+Rewind");
+    addCommandDropdown("Spindle", "M3 - CW\nM4 - CCW\nM5 - Off\nM6 - Tool Change\nG43.1 - Tool Offset\nG49 - Cancel Offset");
     addCommandDropdown("Coolant", "M7 - Mist\nM7.1 - Mist Alt\nM8 - Flood\nM8.1 - Flood Alt\nM9 - Off");
 
     // ---- Wizard field rows: Target (X Y Z A), Feedrate (F), Center
@@ -2580,7 +2602,7 @@ void TabletGui::buildMdi(lv_obj_t* screen) {
     // (handled in onMdiKeyboardChanged()) just appends a space and
     // switches back to GCode mode; there's no separate value to copy
     // anywhere, so nothing to fail to copy.
-    static constexpr int fieldLabelW = 110;
+    static constexpr int fieldLabelW = kWizardFieldLblW;
     _wizardFieldY                    = strip2Y + labelH + ddH + 8;
 
     // `columns` (rather than just `count`) sizes each button as if the
@@ -2790,6 +2812,18 @@ void TabletGui::updateWizardFields(const std::string& word) {
         lv_label_set_text(_wizardMiscTextLabel, miscLabel);
     }
 
+    // The Misc row's four buttons (P S L T, indices 9-12) each keep the
+    // fixed column x that addFieldRow() laid them out at, but only one is
+    // ever shown at a time (see miscLabel above) -- so whichever one is
+    // active needs to slide back to column 0, next to the row's label,
+    // rather than sitting wherever its own column happens to be (e.g. S
+    // is index 10, addFieldRow()'s second column).
+    for (int i = 9; i <= 12; i++) {
+        if (!lv_obj_has_flag(_wizardFieldBtns[i], LV_OBJ_FLAG_HIDDEN)) {
+            lv_obj_set_x(_wizardFieldBtns[i], kWizardFieldsX);
+        }
+    }
+
     // Each row's label follows whether any of its own letters are active
     // -- indices/letters must match the addFieldRow() calls in buildMdi().
     auto anyOf        = [&](const char* letters) { return active.find_first_of(letters) != std::string::npos; };
@@ -2862,6 +2896,7 @@ void TabletGui::onMdiKeyboardChanged(lv_event_t* e) {
 }
 
 void TabletGui::showMdiPane() {
+    collapseExpandedPanels();
     lv_obj_remove_flag(_mdiPanel, LV_OBJ_FLAG_HIDDEN);
     lv_obj_move_foreground(_overlay);
     lv_obj_move_foreground(_mdiPanel);

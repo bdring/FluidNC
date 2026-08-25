@@ -413,16 +413,26 @@ private:
     // call instead of appending to it.
     std::deque<std::string> _messageLines;
 
-    // Shared transparent full-screen catcher behind both the messages and
-    // files expanded panels (similar look to the numpad popup: a
-    // transparent full-screen catcher plus an opaque panel). The two
-    // panels' content is mutually exclusive to show, but both are built
-    // as children of this one overlay rather than each getting its own
-    // identical copy -- see buildOverlay(). Visibility is controlled per
-    // panel (_messagesPanel/_filesPanel's own HIDDEN flag), not on the
-    // overlay, since hiding the shared overlay would hide both at once.
+    // Shared transparent full-screen catcher behind the messages, files,
+    // spindle, and MDI expanded panels (similar look to the numpad popup:
+    // a transparent full-screen catcher plus an opaque panel). All four
+    // panels are mutually exclusive to show -- they occupy essentially
+    // the same screen area -- but are built as children of this one
+    // overlay rather than each getting its own identical copy -- see
+    // buildOverlay(). Visibility is controlled per panel (each one's own
+    // HIDDEN flag), not on the overlay, since hiding the shared overlay
+    // would hide all of them at once.
     lv_obj_t* _overlay = nullptr;
     void      buildOverlay(lv_obj_t* screen);
+
+    // Enforces the mutual exclusion above: called at the start of
+    // expandFiles()/expandMessages()/showSpindlePane()/showMdiPane(),
+    // before that function shows its own panel, so opening any one of
+    // them collapses whichever other one happened to already be open
+    // (e.g. opening the MDI pane while the spindle pane is expanded
+    // collapses the spindle pane first) rather than stacking on top of
+    // it.
+    void collapseExpandedPanels();
 
     // The docked messages bar is deliberately short -- the last few
     // lines are usually enough -- but a button in its own top-right
@@ -652,6 +662,17 @@ private:
     // space the previous four took.
     static constexpr int kWizardFieldH   = 44;
     static constexpr int kWizardFieldGap = 6;
+    // Shared with buildMdi()'s addFieldRow() (boxX/fieldLabelW there match
+    // these) -- the Misc row (index 4, P/S/L/T) only ever shows one letter
+    // at a time (see updateWizardFields()'s miscLabel comment), but
+    // addFieldRow() still lays all four out at their own fixed column, so
+    // whichever one is active would land wherever its own column happens
+    // to be (e.g. S, index 10, sits in column 1) instead of column 0 next
+    // to the row's label. updateWizardFields() uses this to slide the
+    // single visible one back to column 0 every time.
+    static constexpr int kWizardBoxX      = 20;
+    static constexpr int kWizardFieldLblW = 110;
+    static constexpr int kWizardFieldsX   = kWizardBoxX + kWizardFieldLblW + kWizardFieldGap;
     // Side labels for all five field rows above -- shown only when at
     // least one letter in that row is active for the currently selected
     // command, same as the buttons themselves. updateWizardFields() also
