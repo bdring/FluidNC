@@ -432,6 +432,7 @@ function postToWebui(msg) {
 const shimSendQueue = []; // { kind: 'raw', text } | { kind: 'command', id, cmd }
 let currentShimSend = null; // { kind, id, responseLines, jsonText }
 let sendShimTextRef = null;
+let stageFileRef = null; // set once Module.cwrap runs -- see seedFs() below
 
 function maybeStartNextShimSend() {
   if (currentShimSend || shimSendQueue.length === 0 || !sendShimTextRef) {
@@ -501,78 +502,41 @@ self.fluidncOnShimOutput = (text) => {
   }
 };
 
-const TEST_CONFIG_YAML = `
-name: "WASM test machine"
-board: "None"
-
-stepping:
-  engine: timed
-  idle_ms: 255
-  dir_delay_us: 10
-  pulse_us: 1
-  disable_delay_us: 0
-
-axes:
-  x:
-    steps_per_mm: 800
-    max_rate_mm_per_min: 3000
-    acceleration_mm_per_sec2: 100
-    max_travel_mm: 300
-    motor0:
-      standard_stepper:
-        step_pin: gpio.10
-        direction_pin: gpio.11
-
-  y:
-    steps_per_mm: 800
-    max_rate_mm_per_min: 3000
-    acceleration_mm_per_sec2: 100
-    max_travel_mm: 300
-    motor0:
-      standard_stepper:
-        step_pin: gpio.13
-        direction_pin: gpio.14
-
-  z:
-    steps_per_mm: 800
-    max_rate_mm_per_min: 3000
-    acceleration_mm_per_sec2: 100
-    max_travel_mm: 300
-    motor0:
-      standard_stepper:
-        step_pin: gpio.16
-        direction_pin: gpio.17
-
-spi:
-  miso_pin: gpio.19
-  mosi_pin: gpio.21
-  sck_pin: gpio.18
-
-sdcard:
-  cs_pin: gpio.5
-
-start:
-  must_home: false
-`;
-
-const TEST_GCODE = `; sample job for $SD/List and $SD/Run
-G21 G90
-G0 X0 Y0
-G1 X10 Y0 F500
-G1 X10 Y10
-G1 X0 Y10
-G1 X0 Y0
-M30
-`;
+// Seed content for native_localfs/native_sd (config.yaml, a sample job)
+// lives as plain files under seed-localfs//seed-sd/, fetched at boot
+// (see seedFs() below) rather than embedded here -- same-origin fetch()
+// isn't affected by the COOP/COEP headers serve.py/_headers set (those
+// only restrict *cross-origin* loads lacking a CORP header), and Netlify/
+// serve.py both already serve everything under demo/ as plain static
+// files, so no build step is needed to get the content into the page.
+// Adding a seed file is just adding it under the right seed-*/ directory
+// and listing it in that directory's manifest.json (a static host can't
+// be asked to list a directory's contents itself).
+//
+// MEMFS -- and therefore anything stageFile() writes -- never persists
+// past a page reload regardless of where the initial content came from,
+// so fetching it fresh each load rather than embedding it changes
+// nothing about that: a tester's in-session edits were always this
+// ephemeral, even with the content embedded.
+async function seedFs(root, dir) {
+  const manifest = await (await fetch(`${dir}/manifest.json`)).json();
+  for (const path of manifest) {
+    const content = await (await fetch(`${dir}/${path}`)).text();
+    if (!stageFileRef(root, path, content)) {
+      console.error(`seedFs: failed to stage ${root}/${path}`);
+    }
+  }
+}
 </script>
 <script src="program.js"></script>
 <script>
-FluidNCModule({ canvas: document.getElementById('canvas') }).then((Module) => {
+FluidNCModule({ canvas: document.getElementById('canvas') }).then(async (Module) => {
   const start = Module.cwrap('fluidnc_start', null, []);
   const sendText = Module.cwrap('fluidnc_send_text', null, ['string']);
   const sendShimText = Module.cwrap('fluidnc_shim_send', null, ['string']);
   sendShimTextRef = sendShimText;
   const stageFile = Module.cwrap('fluidnc_stage_file', 'boolean', ['string', 'string', 'string']);
+  stageFileRef = stageFile; // seedFs() (top-level, defined before this module even loads) needs it
   const fsList = Module.cwrap('fluidnc_fs_list', 'string', ['string', 'string']);
   const fsDelete = Module.cwrap('fluidnc_fs_delete', 'boolean', ['string', 'string']);
   const fsDeleteDir = Module.cwrap('fluidnc_fs_deletedir', 'boolean', ['string', 'string']);
@@ -645,8 +609,8 @@ FluidNCModule({ canvas: document.getElementById('canvas') }).then((Module) => {
     }
   });
 
-  stageFile('native_localfs', 'config.yaml', TEST_CONFIG_YAML);
-  stageFile('native_sd', 'square.nc', TEST_GCODE);
+  await seedFs('native_localfs', 'seed-localfs');
+  await seedFs('native_sd', 'seed-sd');
 
   start();
 

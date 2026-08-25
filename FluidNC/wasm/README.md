@@ -53,6 +53,23 @@ python3 serve.py 8767
 
 Then open `http://127.0.0.1:8767/index.html`.
 
+### Seed files (native_localfs/native_sd)
+
+`config.yaml` and a sample job are staged into the running instance at
+boot from `demo/seed-localfs/` and `demo/seed-sd/` -- plain files,
+fetched client-side (see `seedFs()` in `index.html`) rather than
+embedded in the page, since Netlify (and `serve.py` locally) already
+serve everything under `demo/` as static files, same-origin `fetch()`
+isn't affected by the COOP/COEP headers above, and a static host can't
+be asked to list a directory's contents -- each `seed-*/manifest.json`
+does that instead. To add a seed file, drop it under the right
+directory and add its relative path to that directory's
+`manifest.json`.
+
+Staged files are session-only (MEMFS, wiped on reload) regardless of
+where the initial content came from, so this doesn't add any new
+persistence -- it's just where the *starting* content lives.
+
 ## 4. Deploy to Netlify
 
 One-time: install the Netlify CLI and log in (opens a browser to
