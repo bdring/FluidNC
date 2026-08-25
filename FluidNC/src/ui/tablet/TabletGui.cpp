@@ -2396,22 +2396,29 @@ void TabletGui::buildMdi(lv_obj_t* screen) {
     // Set/clear position, go to/set predefined position, and set WCS
     // offsets -- grouped together as "Position" since none of them fit
     // the Motion/Probing/Spindle/Coolant categories. G4 (dwell) isn't a
-    // positioning command, so it lives in Misc instead.
+    // positioning command, so it lives in Program instead.
     addCommandDropdown("Position",
                         "G92 - Set Pos\nG92.1 - Clear Offset\nG28 - Go Home1\nG28.1 - Set Home1\nG30 - Go Home2\nG30.1 - Set Home2\nG10 "
                         "L2 - Set WCS\nG10 L20 - Set WCS Rel");
-    // Catch-all for codes that don't fit any of the other categories.
-    addCommandDropdown("Misc",
+    // Catch-all for codes that don't fit any of the other categories --
+    // mostly program flow (M0/M1/M2/M30/dwell), hence the name.
+    addCommandDropdown("Program",
                         "G4 - Dwell\nM0 - Stop\nM1 - Opt Stop\nM2 - End\nM30 - End+Rewind\nM6 - Tool Change");
     addCommandDropdown("Spindle", "M3 - CW\nM4 - CCW\nM5 - Off");
     addCommandDropdown("Coolant", "M7 - Mist\nM7.1 - Mist Alt\nM8 - Flood\nM8.1 - Flood Alt\nM9 - Off");
 
-    // ---- Wizard field rows: axes (X Y Z A) on their own line, then the
-    // remaining params (F I J K R S) on a second, wider line -- fewer
-    // fields per row means each one can be bigger than a single
-    // ten-across row allowed. All ten exist from the start but stay
-    // hidden until updateWizardFields() reveals the ones relevant to
-    // whatever was last picked above.
+    // ---- Wizard field rows: Target (X Y Z A), Feedrate (F), Center
+    // (I J K R), Turns (P, G2/G3's helical-arc repeat count), and a fifth
+    // "Misc" row (P S L T, whose label updateWizardFields() sets
+    // per-command -- see kWizardRowFirstIdx's comment) -- each a separate
+    // line so a side label can identify what its buttons mean once a
+    // command that uses them is picked above. All fourteen letter
+    // buttons exist from the start but stay hidden until
+    // updateWizardFields() reveals the ones relevant to whatever was
+    // last picked, which also repositions whichever rows are active to
+    // stack contiguously right below the dropdown strip -- laid out
+    // here at each row's own fixed initial slot only as a starting
+    // point.
     //
     // Each is a plain letter button, not an editable field of its own:
     // tapping one inserts its letter directly into whichever MDI box
@@ -2422,25 +2429,49 @@ void TabletGui::buildMdi(lv_obj_t* screen) {
     // (handled in onMdiKeyboardChanged()) just appends a space and
     // switches back to GCode mode; there's no separate value to copy
     // anywhere, so nothing to fail to copy.
-    static constexpr int fieldH   = 52;
-    static constexpr int fieldGap = 8;
-    int                  fieldY   = strip2Y + labelH + ddH + 8;
+    static constexpr int fieldLabelW = 110;
+    _wizardFieldY                    = strip2Y + labelH + ddH + 8;
 
-    auto addFieldRow = [&](int startIdx, int count, int y) {
-        int w = (panel_w - 2 * boxX - (count - 1) * fieldGap) / count;
-        int x = boxX;
+    // `columns` (rather than just `count`) sizes each button as if the
+    // row had that many of them, even when `count` is fewer -- so the
+    // lone Feedrate/Turns buttons line up with and match the width of a
+    // Target/Center row button instead of stretching to fill the line.
+    auto addFieldRow = [&](const char* label, int labelIdx, int startIdx, int count, int columns, int y) {
+        int fieldsX = boxX;
+        // make_label()/make_button() both return the *interior* lv_label
+        // (see interior_text()), centered via lv_obj_align() inside a
+        // separate outer button/field widget that actually owns the
+        // x/y/size -- lv_obj_get_parent() unwraps to that outer widget,
+        // the one hide/reposition calls need to act on (same reason the
+        // button loop below does the same thing).
+        lv_obj_t* lbl      = make_label(_mdiPanel, boxX, y, fieldLabelW, kWizardFieldH, label ? label : "", _f20);
+        lv_obj_t* lblField = lv_obj_get_parent(lbl);
+        lv_obj_set_style_text_align(lbl, LV_TEXT_ALIGN_LEFT, 0);
+        lv_obj_add_flag(lblField, LV_OBJ_FLAG_HIDDEN);
+        _wizardRowLabels[labelIdx] = lblField;
+        if (labelIdx == 4) {
+            _wizardMiscTextLabel = lbl;
+        }
+        fieldsX += fieldLabelW + kWizardFieldGap;
+
+        int w = (panel_w - boxX - fieldsX - (columns - 1) * kWizardFieldGap) / columns;
+        int x = fieldsX;
         for (int i = startIdx; i < startIdx + count; i++) {
-            lv_obj_t* btn = lv_obj_get_parent(make_button(kWizardFieldLetters[i], _mdiPanel, x, y, w, fieldH, _f24, &TabletGui::onWizardFieldClick));
+            lv_obj_t* btn =
+                lv_obj_get_parent(make_button(kWizardFieldLetters[i], _mdiPanel, x, y, w, kWizardFieldH, _f24, &TabletGui::onWizardFieldClick));
             lv_obj_set_user_data(btn, (void*)(intptr_t)i);
             lv_obj_add_flag(btn, LV_OBJ_FLAG_HIDDEN);
             _wizardFieldBtns[i] = btn;
-            x += w + fieldGap;
+            x += w + kWizardFieldGap;
         }
     };
 
-    // Indices into kWizardFieldLetters: 0-3 = X Y Z A, 4-12 = F I J K R S P L T.
-    addFieldRow(0, 4, fieldY);
-    addFieldRow(4, 9, fieldY + fieldH + fieldGap);
+    // Indices into kWizardFieldLetters: 0-3 = X Y Z A, 4 = F, 5-8 = I J K R, 9-12 = P S L T, 13 = P (Turns).
+    addFieldRow("Target", 0, 0, 4, 4, _wizardFieldY);
+    addFieldRow("Feedrate", 1, 4, 1, 4, _wizardFieldY + (kWizardFieldH + kWizardFieldGap));
+    addFieldRow("Center", 2, 5, 4, 4, _wizardFieldY + 2 * (kWizardFieldH + kWizardFieldGap));
+    addFieldRow("Turns", 3, 13, 1, 4, _wizardFieldY + 3 * (kWizardFieldH + kWizardFieldGap));
+    addFieldRow("", 4, 9, 4, 4, _wizardFieldY + 4 * (kWizardFieldH + kWizardFieldGap));
 
     // ---- Keyboard, pinned to the very bottom of the panel ----
     // Unlike _numEntry, lv_keyboard_set_textarea() lets one keyboard
@@ -2538,13 +2569,16 @@ void TabletGui::updateWizardFields(const std::string& word) {
     // P words for dwell/coolant, L words for G10, etc.).
     static const std::map<std::string, std::string> fieldsFor = {
         { "G0", "XYZA" },        { "G1", "XYZAF" },   { "G2", "XYZAFIJKR" }, { "G3", "XYZAFIJKR" },
-        { "G38.2", "XYZF" },     { "G38.3", "XYZF" },  { "G38.4", "XYZF" },   { "G38.5", "XYZF" },
+        // G38.n's P is an offset (from the found surface) rather than a
+        // dwell time or WCS number -- see updateWizardFields()'s row3Label
+        // logic below for the label text.
+        { "G38.2", "XYZFP" },    { "G38.3", "XYZFP" }, { "G38.4", "XYZFP" },  { "G38.5", "XYZFP" },
         { "M3", "S" },           { "M4", "S" },
         // G4 P<seconds>. G92/G92.1 set/clear the current position as
         // any of the given axes -- no P/L involved. G28/G28.1/G30/G30.1
         // (predefined position) take no parameters here (a first-cut
         // simplification -- they can optionally carry an intermediate
-        // point's axis words, but going straight there is the common
+        // point's axis values, but going straight there is the common
         // case). G10 L2/L20 (set a WCS's offset) need P to pick which
         // WCS (1-6, i.e. G54-G59) plus the axis values.
         { "G4", "P" },
@@ -2561,9 +2595,68 @@ void TabletGui::updateWizardFields(const std::string& word) {
     };
     auto        it     = fieldsFor.find(word);
     std::string active = it != fieldsFor.end() ? it->second : "";
+
+    // G2/G3 also take a P word, but meaning "Turns" (the repeat count for
+    // a full-circle helical arc) -- a completely different meaning from
+    // G4's Dwell/G10 L2/L20's WCS number, so it's kept out of `active`/
+    // fieldsFor above (which would otherwise put it in the Misc row) and
+    // shown via index 13's dedicated Turns-row button instead (see
+    // kWizardFieldLetters' comment).
+    bool turnsP = (word == "G2" || word == "G3");
+
     for (int i = 0; i < 13; i++) {
         bool show = active.find(kWizardFieldLetters[i][0]) != std::string::npos;
         set_flag(_wizardFieldBtns[i], LV_OBJ_FLAG_HIDDEN, !show);
+    }
+    set_flag(_wizardFieldBtns[13], LV_OBJ_FLAG_HIDDEN, !turnsP);
+
+    // The Misc row (P S L T) is never more than one letter at a time in
+    // fieldsFor above, so its label can name exactly what that one letter
+    // means for the current command -- P means a dwell time for G4, a
+    // surface offset for G38.n's probing moves, and a WCS number for
+    // G10 L2/L20.
+    const char* miscLabel = nullptr;
+    if (active.find('P') != std::string::npos) {
+        if (word == "G4") {
+            miscLabel = "Dwell";
+        } else if (word.rfind("G38", 0) == 0) {
+            miscLabel = "Offset";
+        } else {
+            miscLabel = "WCS #";
+        }
+    } else if (active.find('S') != std::string::npos) {
+        miscLabel = "Speed";
+    } else if (active.find('T') != std::string::npos) {
+        miscLabel = "Tool";
+    } else if (active.find('L') != std::string::npos) {
+        miscLabel = "L";
+    }
+    if (miscLabel) {
+        lv_label_set_text(_wizardMiscTextLabel, miscLabel);
+    }
+
+    // Each row's label follows whether any of its own letters are active
+    // -- indices/letters must match the addFieldRow() calls in buildMdi().
+    auto anyOf        = [&](const char* letters) { return active.find_first_of(letters) != std::string::npos; };
+    bool rowActive[5] = { anyOf("XYZA"), anyOf("F"), anyOf("IJKR"), turnsP, miscLabel != nullptr };
+
+    // Stack only the rows that have anything to show, contiguously right
+    // below the dropdown strip, instead of leaving each row pinned to its
+    // own always-fixed slot -- otherwise a command that only needs a
+    // lower-slotted row (e.g. G4's Dwell/P, the Misc row's slot) would
+    // show up with empty gaps above it where Target/Feedrate/Center would
+    // have been.
+    int y = _wizardFieldY;
+    for (int row : kWizardRowOrder) {
+        set_flag(_wizardRowLabels[row], LV_OBJ_FLAG_HIDDEN, !rowActive[row]);
+        if (!rowActive[row]) {
+            continue;
+        }
+        lv_obj_set_y(_wizardRowLabels[row], y);
+        for (int i = kWizardRowFirstIdx[row]; i < kWizardRowFirstIdx[row] + kWizardRowCount[row]; i++) {
+            lv_obj_set_y(_wizardFieldBtns[i], y);
+        }
+        y += kWizardFieldH + kWizardFieldGap;
     }
 }
 

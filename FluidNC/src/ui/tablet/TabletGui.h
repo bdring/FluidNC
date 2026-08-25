@@ -576,10 +576,56 @@ private:
     // the clicked button internally): OK appends a trailing space and
     // switches back to GCode mode, the keyboard icon just switches back
     // without adding anything.
-    // Indices 0-3 are the axes row (X Y Z A); 4-12 are the params row
-    // (F I J K R S P L T) -- see buildMdi()'s addFieldRow() calls.
-    static constexpr const char* kWizardFieldLetters[13] = { "X", "Y", "Z", "A", "F", "I", "J", "K", "R", "S", "P", "L", "T" };
-    std::array<lv_obj_t*, 13> _wizardFieldBtns {};
+    // Indices 0-3 are the "Target" row (X Y Z A); 4 is the "Feedrate" row
+    // (F, alone); 5-8 are the "Center" row (I J K R); 9-12 are the "Misc"
+    // row (P S L T) whose label text changes to match whichever one of
+    // those is actually active (they're never combined -- see
+    // updateWizardFields()); 13 is a second, dedicated P button for the
+    // "Turns" row (G2/G3's helical-arc repeat count) -- kept separate
+    // from index 9's Misc-row P (G4's dwell time, G38.n's probe offset,
+    // G10 L2/L20's WCS number) since those meanings never overlap with
+    // Turns but do need to be shown in a different row/position from it,
+    // and two rows can't both claim the same button. Both insert the same
+    // literal "P" text either way -- see buildMdi()'s addFieldRow() calls.
+    static constexpr const char* kWizardFieldLetters[14] = { "X", "Y", "Z", "A", "F", "I", "J", "K", "R",
+                                                               "P", "S", "L", "T", "P" };
+    std::array<lv_obj_t*, 14> _wizardFieldBtns {};
+    // Each row's first index/button count into kWizardFieldLetters/
+    // _wizardFieldBtns, in the same order as _wizardRowLabels.
+    static constexpr int kWizardRowFirstIdx[5] = { 0, 4, 5, 13, 9 };
+    static constexpr int kWizardRowCount[5]    = { 4, 1, 4, 1, 4 };
+    // Display order the repack loop in updateWizardFields() stacks active
+    // rows in -- Center (I J K R) before Feedrate (F) rather than row-
+    // index order, so G2/G3 (the only command activating both) shows F
+    // below the arc-center fields instead of between Target and Center,
+    // then Turns right after Feedrate. Purely a display-order swap: since
+    // no *other* command activates more than one of Center/Feedrate/Turns
+    // at once, every other command's layout is unaffected (whichever are
+    // inactive are simply skipped).
+    static constexpr int kWizardRowOrder[5] = { 0, 2, 1, 3, 4 };
+    // Shared with buildMdi()'s addFieldRow() calls, which lay every row
+    // out at its own (initial, pre-repack) multiple of this spacing.
+    // Shrunk from 52/8 to fit a 5th row (Turns) in the same vertical
+    // space the previous four took.
+    static constexpr int kWizardFieldH   = 44;
+    static constexpr int kWizardFieldGap = 6;
+    // Side labels for all five field rows above -- shown only when at
+    // least one letter in that row is active for the currently selected
+    // command, same as the buttons themselves. updateWizardFields() also
+    // repositions whichever rows are active to stack contiguously right
+    // below the dropdown strip (_wizardFieldY), rather than leaving each
+    // one pinned to its own always-fixed slot -- otherwise a command that
+    // only needs a lower-slotted row (e.g. G4's Dwell/P) would show up
+    // with empty gaps above it where Target/Feedrate/Center would have
+    // been.
+    std::array<lv_obj_t*, 5> _wizardRowLabels {};
+    // The Misc row's (index 4) label text changes per-command (see
+    // updateWizardFields()) -- _wizardRowLabels[4] is the *outer* field
+    // widget (for hide/position, like the other rows), so this is the
+    // inner lv_label make_label() actually created, the one
+    // lv_label_set_text() needs.
+    lv_obj_t* _wizardMiscTextLabel = nullptr;
+    int       _wizardFieldY        = 0;
     // Backing storage for the 11 modal-group/command dropdowns' closed-
     // control text (see wizardDropdownCode()) -- lv_dropdown_set_text()
     // just stores the pointer it's given rather than copying, so the
