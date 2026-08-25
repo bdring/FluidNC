@@ -1972,10 +1972,10 @@ int TabletGui::buildFiles(lv_obj_t* screen, int y) {
     // right-aligned position since the expanded panel's width (and its
     // own top-right shrink button) differ from the docked bar's.
     int dockedFilterX = (WIDTH - kFsRowH + 4) - kFilterGroupGap - kFilterGroupW;
-    _filterAllBtn      = lv_obj_get_parent(
-        make_button("All", _files_bar, dockedFilterX, 4, kFilterAllBtnW, kFsRowH - 8, _f20, &TabletGui::onFilterAllClick));
-    _filterGcodeBtn = lv_obj_get_parent(make_button("GCode", _files_bar, dockedFilterX + kFilterAllBtnW + 4, 4, kFilterGcodeBtnW,
-                                                     kFsRowH - 8, _f20, &TabletGui::onFilterGcodeClick));
+    _filterAllBtn =
+        lv_obj_get_parent(make_button("All", _files_bar, dockedFilterX, 4, kFilterAllBtnW, kFsRowH - 8, _f20, &TabletGui::onFilterAllClick));
+    _filterGcodeBtn = lv_obj_get_parent(make_button(
+        "GCode", _files_bar, dockedFilterX + kFilterAllBtnW + 4, 4, kFilterGcodeBtnW, kFsRowH - 8, _f20, &TabletGui::onFilterGcodeClick));
     updateFilterButtons();
 
     int table_y = kFsRowH;
@@ -2032,7 +2032,7 @@ int TabletGui::buildFiles(lv_obj_t* screen, int y) {
         make_button(LV_SYMBOL_UP, _files_bar, WIDTH - kFsRowH + 4, 4, kFsRowH - 8, kFsRowH - 8, _f20, &TabletGui::onFilesExpandClick));
     lv_obj_move_foreground(_filesExpandBtn);
 
-    static constexpr int panel_margin     = 10;
+    static constexpr int panel_margin     = 2;
     static constexpr int panel_top_margin = kRunBarH + 6;
     int                  panel_w          = WIDTH - panel_margin * 2;
     int                  panel_h          = lv_obj_get_height(screen) - panel_top_margin - panel_margin;
@@ -2162,7 +2162,7 @@ int TabletGui::buildMessages(lv_obj_t* screen, int y) {
     // usual side/bottom margin -- Stop in particular needs to stay
     // reachable at all times, since it's the one control that should
     // never be covered up.
-    static constexpr int panel_margin     = 10;
+    static constexpr int panel_margin     = 2;
     static constexpr int panel_top_margin = kRunBarH + 6;
     int                  panel_w          = WIDTH - panel_margin * 2;
     int                  panel_h          = lv_obj_get_height(screen) - panel_top_margin - panel_margin;
@@ -2235,7 +2235,7 @@ void TabletGui::onMessagesShrinkClick(lv_event_t* e) {
 // ============================================================================
 
 void TabletGui::buildSpindle(lv_obj_t* screen) {
-    static constexpr int panel_margin     = 10;
+    static constexpr int panel_margin     = 2;
     static constexpr int panel_top_margin = kRunBarH + 6;
     int                  panel_w          = WIDTH - panel_margin * 2;
     int                  panel_h          = lv_obj_get_height(screen) - panel_top_margin - panel_margin;
@@ -2427,7 +2427,7 @@ void TabletGui::buildMdi(lv_obj_t* screen) {
     // between the DRO bar and the messages pane, leaving both visible --
     // MDI commands' output shows up in messages, which would otherwise
     // be hidden right when it's most useful to watch.
-    static constexpr int panel_margin     = 10;
+    static constexpr int panel_margin     = 2;
     int                  panel_top_margin = _droBottomY + 6;
     int                  panel_w          = WIDTH - panel_margin * 2;
     int                  panel_h          = _messagesDockY - panel_top_margin - 6;
@@ -2437,8 +2437,8 @@ void TabletGui::buildMdi(lv_obj_t* screen) {
     make_area(_mdiPanel, 0, 0, panel_w, kExpandTopRowH, _theme.files_bg);
     lv_obj_t* mdiTitle = make_label(_mdiPanel, 12, 8, 200, kExpandTopRowH - 16, "MDI", _f28);
     lv_obj_set_style_text_color(mdiTitle, lv_color_black(), 0);
-    make_button(LV_SYMBOL_DOWN, _mdiPanel, panel_w - kMessagesBtnSize - 8, 8, kMessagesBtnSize, kMessagesBtnSize, _f24,
-                &TabletGui::onMdiCloseClick);
+    make_button(
+        LV_SYMBOL_DOWN, _mdiPanel, panel_w - kMessagesBtnSize - 8, 8, kMessagesBtnSize, kMessagesBtnSize, _f24, &TabletGui::onMdiCloseClick);
 
     static constexpr int rowH   = 56;
     static constexpr int rowGap = 10;
@@ -2469,8 +2469,8 @@ void TabletGui::buildMdi(lv_obj_t* screen) {
 
         // The Play button's user_data is the box it sends, not an index
         // -- see onMdiPlayClick().
-        lv_obj_t* playBtn = lv_obj_get_parent(
-            make_button(LV_SYMBOL_PLAY, _mdiPanel, boxX + boxW + 8, y, playW, rowH, _f24, &TabletGui::onMdiPlayClick));
+        lv_obj_t* playBtn =
+            lv_obj_get_parent(make_button(LV_SYMBOL_PLAY, _mdiPanel, boxX + boxW + 8, y, playW, rowH, _f24, &TabletGui::onMdiPlayClick));
         lv_obj_set_user_data(playBtn, box);
     }
 
@@ -2508,8 +2508,7 @@ void TabletGui::buildMdi(lv_obj_t* screen) {
     // G90.1/G91.1 (arc IJK distance mode) grouped in with G90/G91 (the
     // more commonly-meant "distance mode") -- same reasoning as G53
     // living with the WCS words below.
-    addModalDropdown("Distance",
-                      "G90 - Absolute\nG91 - Incremental\nG90.1 - Absolute Arc\nG91.1 - Incremental Arc");
+    addModalDropdown("Distance", "G90 - Absolute\nG91 - Incremental\nG90.1 - Absolute Arc\nG91.1 - Incremental Arc");
     addModalDropdown("Plane", "G17 - XY\nG18 - XZ\nG19 - YZ");
     addModalDropdown("Feed Mode", "G93 - Inverse Time\nG94 - Units/Min\nG95 - Units/Rev");
     // G53 (non-modal machine-coordinate motion) grouped in with the
@@ -2518,16 +2517,16 @@ void TabletGui::buildMdi(lv_obj_t* screen) {
     // stored modal state, so one dropdown for all of them reads
     // naturally rather than confusingly.
     addModalDropdown("WCS",
-                      "G53 - Machine\nG54 - WCS 1\nG55 - WCS 2\nG56 - WCS 3\nG57 - WCS 4\nG58 - WCS 5\nG59 - WCS 6\nG59.1 - WCS 7\nG59.2 - "
-                      "WCS 8\nG59.3 - WCS 9");
+                     "G53 - Machine\nG54 - WCS 1\nG55 - WCS 2\nG56 - WCS 3\nG57 - WCS 4\nG58 - WCS 5\nG59 - WCS 6\nG59.1 - WCS 7\nG59.2 - "
+                     "WCS 8\nG59.3 - WCS 9");
 
     // ---- Wizard: command strip (Motion/Probing/Position/Misc/Spindle/
     // Coolant) ---- Same insertion behavior as the modal-group strip
     // above, but also shows/hides the relevant fields below -- see
     // updateWizardFields(). Six dropdowns instead of four needs a
     // narrower width to still fit the panel.
-    static constexpr int dd2W   = 112;
-    static constexpr int dd2Gap = 10;
+    static constexpr int dd2W    = 112;
+    static constexpr int dd2Gap  = 10;
     int                  strip2Y = modalY + labelH + ddH + 8;
     modalY                       = strip2Y;
     modalX                       = boxX;
@@ -2551,14 +2550,12 @@ void TabletGui::buildMdi(lv_obj_t* screen) {
     // the Motion/Probing/Spindle/Coolant categories. G4 (dwell) isn't a
     // positioning command, so it lives in Program instead.
     addCommandDropdown("Position",
-                        "G92 - Set Pos\nG92.1 - Clear Offset\nG28 - Go Home1\nG28.1 - Set Home1\nG30 - Go Home2\nG30.1 - Set Home2\nG10 "
-                        "L2 - Set WCS\nG10 L20 - Set WCS Rel");
+                       "G92 - Set Pos\nG92.1 - Clear Offset\nG28 - Go Home1\nG28.1 - Set Home1\nG30 - Go Home2\nG30.1 - Set Home2\nG10 "
+                       "L2 - Set WCS\nG10 L20 - Set WCS Rel");
     // Catch-all for codes that don't fit any of the other categories --
     // mostly program flow (M0/M1/M2/M30/dwell), hence the name.
-    addCommandDropdown("Program",
-                        "G4 - Dwell\nM0 - Stop\nM1 - Opt Stop\nM2 - End\nM30 - End+Rewind\nM6 - Tool Change");
-    addCommandDropdown("Spindle",
-                        "M3 - CW\nM4 - CCW\nM5 - Off\nG43.1 - Tool Offset\nG49 - Cancel Offset");
+    addCommandDropdown("Program", "G4 - Dwell\nM0 - Stop\nM1 - Opt Stop\nM2 - End\nM30 - End+Rewind\nM6 - Tool Change");
+    addCommandDropdown("Spindle", "M3 - CW\nM4 - CCW\nM5 - Off\nG43.1 - Tool Offset\nG49 - Cancel Offset");
     addCommandDropdown("Coolant", "M7 - Mist\nM7.1 - Mist Alt\nM8 - Flood\nM8.1 - Flood Alt\nM9 - Off");
 
     // ---- Wizard field rows: Target (X Y Z A), Feedrate (F), Center
@@ -2611,8 +2608,8 @@ void TabletGui::buildMdi(lv_obj_t* screen) {
         int w = (panel_w - boxX - fieldsX - (columns - 1) * kWizardFieldGap) / columns;
         int x = fieldsX;
         for (int i = startIdx; i < startIdx + count; i++) {
-            lv_obj_t* btn =
-                lv_obj_get_parent(make_button(kWizardFieldLetters[i], _mdiPanel, x, y, w, kWizardFieldH, _f24, &TabletGui::onWizardFieldClick));
+            lv_obj_t* btn = lv_obj_get_parent(
+                make_button(kWizardFieldLetters[i], _mdiPanel, x, y, w, kWizardFieldH, _f24, &TabletGui::onWizardFieldClick));
             lv_obj_set_user_data(btn, (void*)(intptr_t)i);
             lv_obj_add_flag(btn, LV_OBJ_FLAG_HIDDEN);
             _wizardFieldBtns[i] = btn;
