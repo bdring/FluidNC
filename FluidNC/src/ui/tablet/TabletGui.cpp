@@ -3474,25 +3474,40 @@ void TabletGui::onMdiPlayClick(lv_event_t* e) {
 // ============================================================================
 
 void TabletGui::buildProbe(lv_obj_t* screen) {
-    // Same size/position as the MDI pane -- sits between the DRO bar and
-    // the messages pane, not full-screen like Files/Messages/Spindle.
-    static constexpr int panel_margin     = 2;
-    int                  panel_top_margin = _droBottomY + 6;
+    static constexpr int panel_margin = 2;
+    // Below the DRO bar, same top_gap as Spindle -- see its own comment
+    // on why the panel's height then needs to subtract that same gap
+    // back out to land its bottom edge exactly on the jog+files area's
+    // own bottom edge, rather than overlapping into whatever's next
+    // (here, the toolpath/messages area).
+    static constexpr int top_gap        = 6;
+    int                  panel_top_margin = _droBottomY + top_gap;
     int                  panel_w          = WIDTH - panel_margin * 2;
-    int                  panel_h          = _messagesDockY - panel_top_margin - 6;
-    _probePanel                           = make_area(_overlay, panel_margin, panel_top_margin, panel_w, panel_h, _theme.numpad_bg);
+    // Matches buildJogBar()'s jog_bar_h (172) + buildFiles()'s
+    // files_bar_h (380) combined, minus top_gap -- same reasoning as the
+    // Spindle pane's own panel_h, just covering two docked areas instead
+    // of one since this panel needs the extra room for its axis/param
+    // controls.
+    static constexpr int panel_h = 172 + 380 - top_gap;
+    _probePanel                  = make_area(_overlay, panel_margin, panel_top_margin, panel_w, panel_h, _theme.numpad_bg);
     lv_obj_remove_flag(_probePanel, LV_OBJ_FLAG_SCROLLABLE);
 
-    make_area(_probePanel, 0, 0, panel_w, kExpandTopRowH, _theme.files_bg);
-    lv_obj_t* probeTitle = make_label(_probePanel, 12, 8, 200, kExpandTopRowH - 16, "Probe", _f28);
+    // Matches the Spindle pane's title strip size/font, not
+    // kExpandTopRowH/_f32/kMessagesBtnSize (the Files/Messages
+    // convention) -- see its own comment on why that stripe looked
+    // oversized for a pane with this few controls.
+    static constexpr int topRowH     = 40;
+    static constexpr int closeBtnSize = 32;
+    make_area(_probePanel, 0, 0, panel_w, topRowH, _theme.files_bg);
+    lv_obj_t* probeTitle = make_label(_probePanel, 12, (topRowH - 32) / 2, 200, 32, "Probe", _f28);
     lv_obj_set_style_text_color(probeTitle, lv_color_black(), 0);
     make_button(LV_SYMBOL_DOWN,
                 _probePanel,
-                panel_w - kMessagesBtnSize - 8,
-                8,
-                kMessagesBtnSize,
-                kMessagesBtnSize,
-                _f24,
+                panel_w - closeBtnSize - 8,
+                (topRowH - closeBtnSize) / 2,
+                closeBtnSize,
+                closeBtnSize,
+                _f20,
                 &TabletGui::onProbeCloseClick);
 
     // ---- Left column: X-/X+/Y-/Y+/Z- axis buttons, one labeled section
@@ -3505,7 +3520,7 @@ void TabletGui::buildProbe(lv_obj_t* screen) {
     static constexpr int axisHeaderH    = 26;
     static constexpr int axisHeaderGap  = 4;
     static constexpr int axisSectionGap = 22;
-    int                  contentTop     = kExpandTopRowH + 20;
+    int                  contentTop     = topRowH + 20;
 
     // Packs axis+direction into the button's user_data for the shared
     // onProbeAxisClick() handler to unpack -- same idiom as
@@ -3652,11 +3667,17 @@ void TabletGui::onProbeValueClick(lv_event_t* e) {
     // _probeResultBottomY's declaration -- rather than the fixed
     // "bottom of panel minus a constant" spot other panes use, since
     // here that space is a real leftover rectangle, not just "whatever's
-    // not covered by fixed lower controls".
+    // not covered by fixed lower controls". Reparented into _overlay
+    // (like the Spindle pane's Tool/Speed fields) rather than pinned
+    // inside _probePanel itself, floating over it instead -- see
+    // NumEntry::build()'s comment on why a panel can't reliably host a
+    // child positioned outside its own bounds.
     static constexpr int numEntryW = 600;
     static constexpr int numEntryH = 330;
     int                  panel_w   = lv_obj_get_width(self->_probePanel);
     int                  panel_h   = lv_obj_get_height(self->_probePanel);
+    int                  panel_x   = lv_obj_get_x(self->_probePanel);
+    int                  panel_y   = lv_obj_get_y(self->_probePanel);
     int                  spaceH    = panel_h - self->_probeResultBottomY;
     self->_numEntry.attach(
         [value, label](const std::string& text) {
@@ -3666,9 +3687,9 @@ void TabletGui::onProbeValueClick(lv_event_t* e) {
         [value]() { return *value; },
         maxDigits,
         lv_event_get_target_obj(e),
-        self->_probePanel,
-        (panel_w - numEntryW) / 2,
-        self->_probeResultBottomY + (spaceH - numEntryH) / 2);
+        self->_overlay,
+        panel_x + (panel_w - numEntryW) / 2,
+        panel_y + self->_probeResultBottomY + (spaceH - numEntryH) / 2);
 }
 
 // Mirrors FluidTouch's executeProbe(): G91 (incremental) so the signed
