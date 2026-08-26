@@ -811,12 +811,74 @@ private:
     // centers _numEntry in the space between here and the panel's own
     // bottom edge, same reasoning as _spindleButtonsBottomY.
     int  _probeResultBottomY = 0;
+
+    // Coordinate mode the probe move is expressed in -- Relative (G91
+    // delta, today's original behavior), Absolute (G90 target in the
+    // current work coordinate system), or Machine (G53 target). Changes
+    // how _probeDist is interpreted -- see buildProbeCommands(). The
+    // axis picker itself (X/Y/Z, no direction buttons) is the same in
+    // all three modes: direction is just the sign of _probeDist, typed
+    // via the numeric keypad's own +- key, not a separate button.
+    // Order matches the on-screen button order (Machine, Relative,
+    // Absolute) -- button index is cast straight to this enum in
+    // onProbeModeClick(), so the two must stay in sync.
+    enum class ProbeCoordMode { Machine, Relative, Absolute };
+    ProbeCoordMode _probeCoordMode = ProbeCoordMode::Relative;
+    // Selected axis -- set by tapping an axis button (which no longer
+    // probes immediately; see onProbeAxisSelectClick()), read by
+    // updateProbePreview()/executeProbe().
+    char      _probeSelAxis        = 'X';
+    lv_obj_t* _probeModeButtons[3] = {};  // Machine, Relative, Absolute
+    lv_obj_t* _probeAxisButtons[3] = {};  // X, Y, Z
+    lv_obj_t* _probeDistWordLabel  = nullptr;  // column header, relabeled "Distance"/"Target" by updateProbeModeUI()
+    // [0]=descriptive label, [1]=value button -- both grayed out (but the
+    // stored _probeThickness value left untouched) when the slow phase
+    // is enabled, since the fast pass's own P<thickness> gets forced to
+    // 0 then -- see buildProbeCommands()'s own comment on why.
+    lv_obj_t* _probeThicknessRow[2] = {};
+    lv_obj_t* _probePreviewLabel    = nullptr;  // live G-code preview -- see updateProbePreview()
+    lv_obj_t* _probeSendBtn         = nullptr;  // grayed out by updateProbePreview() whenever the preview shows an error
+    lv_obj_t* _probeSaveBtn         = nullptr;  // stub -- see onProbeSaveClick()
+    lv_obj_t* _probeSaveDialog      = nullptr;  // "Later..." placeholder, hidden until Save is tapped
+
+    // Second, slower probe phase (touch, retract, re-approach slowly for
+    // higher accuracy) -- shares the coordinate mode/axis row above.
+    // Only meaningful in Relative mode: like the single-phase Retract
+    // field, the retract between the fast and slow passes needs a
+    // direction, which Absolute/Machine's target can't supply without
+    // knowing the current position (see buildProbeCommands()). Off by
+    // default; toggled by tapping the "Slow" label itself, which acts as
+    // a button the same way the mode/axis buttons do (see
+    // onProbeSlowToggleClick()).
+    bool        _probeSecondPhaseEnabled = false;
+    std::string _probeFeed2              = "50";
+    std::string _probeDist2              = "5";
+    std::string _probeRetract2           = "2";
+    std::string _probeThickness2         = "0";
+    lv_obj_t* _probeFeed2Label       = nullptr;
+    lv_obj_t* _probeDist2Label       = nullptr;
+    lv_obj_t* _probeRetract2Label    = nullptr;
+    lv_obj_t* _probeThickness2Label  = nullptr;
+    lv_obj_t* _probeSlowToggleBtn    = nullptr;
+    // Row 2 has no header labels of its own (see buildProbe()) -- only
+    // the value buttons' clickable containers need tracking, for
+    // updateProbeModeUI()'s graying.
+    lv_obj_t* _probeSlowValueBtns[4] = {};
+
     void        buildProbe(lv_obj_t* screen);
     void        showProbePane();
     void        hideProbePane();
-    void        executeProbe(char axis, char direction);
+    void        executeProbe();
+    std::vector<std::string> buildProbeCommands() const;
+    void        updateProbeModeUI();
+    void        updateProbePreview();
     static void onProbeCloseClick(lv_event_t* e);
-    static void onProbeAxisClick(lv_event_t* e);
+    static void onProbeModeClick(lv_event_t* e);
+    static void onProbeAxisSelectClick(lv_event_t* e);
+    static void onProbeSlowToggleClick(lv_event_t* e);
+    static void onProbeSendClick(lv_event_t* e);
+    static void onProbeSaveClick(lv_event_t* e);
+    static void onProbeSaveDialogCloseClick(lv_event_t* e);
     static void onProbeValueClick(lv_event_t* e);
 
     // ---- DRO formatting / units (gui.py's in_inches()/format_dro()/etc.) ----
