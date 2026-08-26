@@ -128,7 +128,11 @@ lv_obj_t* TabletGui::make_dropdown(lv_obj_t* parent, int x, int y, int w, int h,
 
     static lv_style_t def;
     lv_style_init(&def);
-    lv_style_set_max_height(&def, HEIGHT);
+    // Caps the dropdown's expanded option list so it can't grow past the
+    // actual screen (dropdowns here have few enough options that this
+    // rarely bites -- it's just a backstop against overflowing the
+    // display, not a deliberate scroll-list size).
+    lv_style_set_max_height(&def, lv_obj_get_height(lv_screen_active()));
     lv_style_set_text_color(&def, _theme.fg);
     lv_style_set_text_font(&def, _f24);
     lv_style_set_border_width(&def, 1);
@@ -2442,76 +2446,123 @@ void TabletGui::onMessagesShrinkClick(lv_event_t* e) {
 // ============================================================================
 
 void TabletGui::buildSpindle(lv_obj_t* screen) {
-    static constexpr int panel_margin     = 2;
-    static constexpr int panel_top_margin = kRunBarH + 6;
-    int                  panel_w          = WIDTH - panel_margin * 2;
-    int                  panel_h          = lv_obj_get_height(screen) - panel_top_margin - panel_margin;
-    _spindlePanel                         = make_area(_overlay, panel_margin, panel_top_margin, panel_w, panel_h, _theme.numpad_bg);
+    static constexpr int panel_margin = 2;
+    // Below the DRO bar, same as MDI/Probe -- not just below the run bar,
+    // which would overlay the DROs instead of the jog area this panel is
+    // sized to match.
+    static constexpr int top_gap          = 6;
+    int                  panel_top_margin = _droBottomY + top_gap;
+    // Matches buildJogBar()'s own jog_bar_h, minus the top_gap above --
+    // this panel only holds a handful of controls, so there's no reason
+    // for it to claim the same full-screen height as the MDI/Probe
+    // panels, but its *bottom* edge still needs to land exactly where the
+    // jog area's does (jog_bar_h below _droBottomY, not below
+    // panel_top_margin) or it overlaps the Files section docked right
+    // below the jog area by top_gap's worth of pixels.
+    static constexpr int panel_h = 172 - top_gap;
+    int                  panel_w = WIDTH - panel_margin * 2;
+    _spindlePanel                = make_area(_overlay, panel_margin, panel_top_margin, panel_w, panel_h, _theme.numpad_bg);
     lv_obj_remove_flag(_spindlePanel, LV_OBJ_FLAG_SCROLLABLE);
 
-    make_area(_spindlePanel, 0, 0, panel_w, kExpandTopRowH, _theme.files_bg);
-    lv_obj_t* spindleTitle = make_label(_spindlePanel, 12, 8, 260, kExpandTopRowH - 16, "Spindle/Laser", _f32);
+    // Doesn't reuse kExpandTopRowH/_f32/kMessagesBtnSize (the
+    // Files/Messages/MDI/Probe title-strip convention): this panel's
+    // contents are sparse enough that stripe looked oversized in
+    // proportion to them even after shrinking the font, since
+    // kMessagesBtnSize's 48px close button was still setting the floor on
+    // how short the strip could go. A smaller close button here (still a
+    // comfortable touch target) lets the whole strip shrink further.
+    static constexpr int topRowH      = 40;
+    static constexpr int closeBtnSize = 32;
+    make_area(_spindlePanel, 0, 0, panel_w, topRowH, _theme.files_bg);
+    lv_obj_t* spindleTitle = make_label(_spindlePanel, 12, (topRowH - 32) / 2, 260, 32, "Spindle/Laser", _f28);
     lv_obj_set_style_text_color(spindleTitle, lv_color_black(), 0);
-    make_button(
-        LV_SYMBOL_DOWN, _spindlePanel, panel_w - kMessagesBtnSize - 8, 8, kMessagesBtnSize, kMessagesBtnSize, _f24, &TabletGui::onSpindleCloseClick);
+    make_button(LV_SYMBOL_DOWN,
+                _spindlePanel,
+                panel_w - closeBtnSize - 8,
+                (topRowH - closeBtnSize) / 2,
+                closeBtnSize,
+                closeBtnSize,
+                _f20,
+                &TabletGui::onSpindleCloseClick);
 
-    // Rows kept compact (and M3/4/5 shorter) so the Tool/Speed rows sit
-    // above where _numEntry's keypad appears -- see its own comment on
-    // why it's bottom-anchored. Only M3/4/5 (not needed while typing a
-    // number into the keypad) end up covered.
-    static constexpr int rowH   = 50;
-    static constexpr int labelW = 220;
-    static constexpr int valueW = 200;
-    int                  row1_y = kExpandTopRowH + 12;
-    int                  row2_y = row1_y + rowH + 10;
-    int                  row3_y = row2_y + rowH + 16;
+    // Two compact rows fill the panel below the title bar: Tool and
+    // Speed/Power side by side on the first row (each its own
+    // label+word+value group, mirroring the old stacked layout but
+    // halved in width), then M3/M4/M5 on the second row with their
+    // meaning as a legend label to each button's *left* rather than
+    // above it, trading the horizontal room freed up by row 1 for the
+    // vertical room this shorter panel doesn't have.
+    static constexpr int rowH   = 44;
+    int                  row1_y = topRowH + 6;
+    int                  row2_y = row1_y + rowH + 8;
 
-    // Tool/Speed value buttons show the machine's own last-reported
-    // T/S setpoint (see update_modal()) and open _numEntry to change it
-    // when tapped. The value button itself (not the label+value pair)
-    // is centered horizontally within the panel; the descriptive label
-    // sits to its left at a fixed left margin, and the GCode word
-    // letter (T/S) sits immediately left of the value box, in the same
-    // font as the value itself rather than the label's smaller font.
-    static constexpr int wordW   = 30;
-    int                  value_x = (panel_w - valueW) / 2;
-    int                  word_x  = value_x - wordW;
+    static constexpr int wordLabelW = 90;
+    static constexpr int wordW      = 22;
+    // "M6 T" (the actual command the value button sends, not just the
+    // GCode word) needs much more room than a bare "T"/"S" letter.
+    static constexpr int toolWordW  = 70;
+    static constexpr int valueW     = 150;
+    static constexpr int groupGap   = 6;
+    static constexpr int group_w    = wordLabelW + groupGap + wordW + groupGap + valueW;
+    static constexpr int toolGroupW = wordLabelW + groupGap + toolWordW + groupGap + valueW;
+    int                  half_w     = panel_w / 2;
+    int                  tool_x     = (half_w - toolGroupW) / 2;
+    int                  speed_x    = half_w + (half_w - group_w) / 2;
 
-    make_label(_spindlePanel, 20, row1_y, labelW, rowH, "Tool", _f28);
-    make_label(_spindlePanel, word_x, row1_y, wordW, rowH, "T", _f28);
-    _toolValueLabel = make_button(_toolValue, _spindlePanel, value_x, row1_y, valueW, rowH, _f28, &TabletGui::onToolValueClick);
+    make_label(_spindlePanel, tool_x, row1_y, wordLabelW, rowH, "Tool", _f20);
+    make_label(_spindlePanel, tool_x + wordLabelW + groupGap, row1_y, toolWordW, rowH, "M6 T", _f24);
+    _toolValueLabel = make_button(_toolValue,
+                                   _spindlePanel,
+                                   tool_x + wordLabelW + groupGap + toolWordW + groupGap,
+                                   row1_y,
+                                   valueW,
+                                   rowH,
+                                   _f24,
+                                   &TabletGui::onToolValueClick);
 
-    make_label(_spindlePanel, 20, row2_y, labelW, rowH, "Speed/Power", _f28);
-    make_label(_spindlePanel, word_x, row2_y, wordW, rowH, "S", _f28);
-    _speedValueLabel = make_button(_speedValue, _spindlePanel, value_x, row2_y, valueW, rowH, _f28, &TabletGui::onSpeedValueClick);
+    make_label(_spindlePanel, speed_x, row1_y, wordLabelW, rowH, "Speed", _f20);
+    make_label(_spindlePanel, speed_x + wordLabelW + groupGap, row1_y, wordW, rowH, "S", _f24);
+    _speedValueLabel = make_button(
+        _speedValue, _spindlePanel, speed_x + wordLabelW + groupGap + wordW + groupGap, row1_y, valueW, rowH, _f24, &TabletGui::onSpeedValueClick);
 
-    // M3/M4/M5's meaning (CW/On, CCW/Adjusted, Off) is shown as a legend
-    // label above each button; the button itself keeps the plain M-code
-    // as its interior text. The 3-button group (legends + buttons) is
+    // M3/M4/M5's meaning (CW/On, CCW/Adjusted, Off) sits immediately to
+    // the left of each button as its own legend field; the button itself
+    // keeps the plain M-code as its interior text. The 3-group row is
     // centered horizontally within the panel.
-    static constexpr int btnW      = 160;
-    static constexpr int btnH      = 64;
-    static constexpr int btnGap    = 48;
-    static constexpr int legendH   = 28;
-    static constexpr int legendGap = 4;
-    int                  group_w   = 3 * btnW + 2 * btnGap;
-    int                  group_x   = (panel_w - group_w) / 2;
-    int                  legend_y  = row3_y;
-    int                  btn_y     = legend_y + legendH + legendGap;
+    static constexpr int legendW = 130;
+    static constexpr int btnW    = 90;
+    static constexpr int btnGap  = 16;
+    static constexpr int groupW2 = legendW + groupGap + btnW;
+    int                  groupsX = (panel_w - (3 * groupW2 + 2 * btnGap)) / 2;
 
-    make_label(_spindlePanel, group_x, legend_y, btnW, legendH, "CW/On", _f20);
-    make_button("M3", _spindlePanel, group_x, btn_y, btnW, btnH, _f28, &TabletGui::onM3Click);
+    // "CW/On" and "Off" are much shorter than "CCW/Adjusted", but
+    // interior_text() centers a label's text within its own box -- with a
+    // single legendW for all three, the short ones left a visible gap
+    // before M3/M5 that "CCW/Adjusted" (nearly filling its own box)
+    // didn't. Per-legend widths tighten M3/M5 against their own text
+    // while keeping M4's slot (and so its own legend/button position)
+    // unchanged, rather than shifting the whole row to compensate.
+    static constexpr int legendWidths[3] = { 85, legendW, 50 };
 
-    make_label(_spindlePanel, group_x + (btnW + btnGap), legend_y, btnW, legendH, "CCW/Adjusted", _f20);
-    make_button("M4", _spindlePanel, group_x + (btnW + btnGap), btn_y, btnW, btnH, _f28, &TabletGui::onM4Click);
+    for (int i = 0; i < 3; i++) {
+        int         gx      = groupsX + i * (groupW2 + btnGap);
+        const char* legend  = i == 0 ? "CW/On" : (i == 1 ? "CCW/Adjusted" : "Off");
+        const char* mcode   = i == 0 ? "M3" : (i == 1 ? "M4" : "M5");
+        auto        onClick = i == 0 ? &TabletGui::onM3Click : (i == 1 ? &TabletGui::onM4Click : &TabletGui::onM5Click);
+        make_label(_spindlePanel, gx, row2_y, legendWidths[i], rowH, legend, _f18);
+        make_button(mcode, _spindlePanel, gx + legendWidths[i] + groupGap, row2_y, btnW, rowH, _f24, onClick);
+    }
 
-    make_label(_spindlePanel, group_x + 2 * (btnW + btnGap), legend_y, btnW, legendH, "Off", _f20);
-    make_button("M5", _spindlePanel, group_x + 2 * (btnW + btnGap), btn_y, btnW, btnH, _f28, &TabletGui::onM5Click);
-
-    // _spindlePanel-local bottom of the M3/M4/M5 row -- onToolValueClick()/
-    // onSpeedValueClick() pass _spindleButtonsBottomY + 20 as _numEntry's
-    // y when they reparent it into _spindlePanel (see NumEntry::attach()).
-    _spindleButtonsBottomY = btn_y + btnH;
+    // _overlay-space (not _spindlePanel-local) bottom edge of this panel.
+    // onToolValueClick()/onSpeedValueClick() reparent _numEntry into
+    // _overlay rather than this panel: LVGL only clips a parent's children
+    // to its own box plus a small "ext draw size" margin (a few pixels,
+    // meant for shadows/borders) even with LV_OBJ_FLAG_OVERFLOW_VISIBLE
+    // set, not to an arbitrary far-outside child's actual position -- so a
+    // panel this short can't itself host something 330px tall. Floating it
+    // just below the panel instead, parented into the screen-sized
+    // _overlay, sidesteps that entirely.
+    _spindleButtonsBottomY = panel_top_margin + panel_h;
 
     lv_obj_add_flag(_spindlePanel, LV_OBJ_FLAG_HIDDEN);
 }
@@ -2544,9 +2595,9 @@ void TabletGui::onToolValueClick(lv_event_t* e) {
         [self]() { return self->_toolValue; },
         4,
         lv_event_get_target_obj(e),
-        self->_spindlePanel,
-        70,
-        self->_spindleButtonsBottomY + 20);
+        self->_overlay,
+        100,
+        self->_spindleButtonsBottomY + 10);
 }
 
 void TabletGui::onSpeedValueClick(lv_event_t* e) {
@@ -2560,9 +2611,9 @@ void TabletGui::onSpeedValueClick(lv_event_t* e) {
         [self]() { return self->_speedValue; },
         6,
         lv_event_get_target_obj(e),
-        self->_spindlePanel,
-        70,
-        self->_spindleButtonsBottomY + 20);
+        self->_overlay,
+        100,
+        self->_spindleButtonsBottomY + 10);
 }
 
 void TabletGui::onM3Click(lv_event_t* e) {

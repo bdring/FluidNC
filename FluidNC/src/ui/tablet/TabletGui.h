@@ -282,8 +282,7 @@ private:
     const lv_font_t* _f28 = &lv_font_montserrat_28;
     const lv_font_t* _f32 = &lv_font_montserrat_32;
 
-    static constexpr int WIDTH  = 800;
-    static constexpr int HEIGHT = 480;
+    static constexpr int WIDTH = 800;
     // Shared with buildMessages(), so the expanded messages overlay's top
     // edge can clear the run bar (and its Start/Stop buttons) exactly,
     // rather than duplicating the number.
