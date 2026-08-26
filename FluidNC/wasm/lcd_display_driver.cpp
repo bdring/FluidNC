@@ -30,6 +30,16 @@
 
 lv_display_t* lcd_display_init() {
     lv_display_t* display = lv_sdl_window_create(WASM_DISPLAY_WIDTH, WASM_DISPLAY_HEIGHT);
+    // lv_sdl_window_create() makes the SDL window (the <canvas>, on
+    // Emscripten) resizable by default, and TabletGui's own layout is
+    // built entirely around this fixed WASM_DISPLAY_WIDTH/HEIGHT, so a
+    // browser window resize shouldn't be allowed to actually resize it.
+    // lv_sdl_window_set_resizeable(display, false) looks like the fix, but
+    // is a no-op on Emscripten: SDL_SetWindowResizable() only updates the
+    // window's SDL_WINDOW_RESIZABLE flag when the video backend implements
+    // a SetWindowResizable driver hook (SDL_video.c), and Emscripten's
+    // (SDL_emscriptenvideo.c) doesn't. The actual fix lives in
+    // demo/index.html's #canvas CSS instead -- see its own comment.
     lv_sdl_mouse_create();
     return display;
 }

@@ -32,8 +32,29 @@
      the earlier max-height/width:auto one. position:absolute + a large
      negative offset keeps its layout box (and therefore its real 800x1280
      size) intact while parking it off-screen and out of the page's normal
-     flow (no reserved gap); .shown resets both to bring it into view. */
-  #canvas { border: 1px solid #ccc; margin-top: 1rem; display: block; position: absolute; left: -99999px; top: 0; }
+     flow (no reserved gap); .shown resets both to bring it into view.
+     outline (not border) matters here too, and is why: SDL's
+     Emscripten_CreateWindow probes for "is this canvas's size externally
+     CSS-controlled?" by setting its width/height attributes to 1x1 and
+     measuring the *rendered* box back. A <canvas> has no CSS width/height
+     of its own here, so its box is its intrinsic (attribute) size plus
+     border/padding -- box-sizing doesn't change that, since box-sizing
+     only governs how an explicit CSS width/height property is
+     interpreted, not a replaced element's intrinsic size -- so a border
+     pads that 1x1 probe to 3x3, and SDL (mis)concludes "yes, CSS controls
+     this" (SDL_WindowData::external_size = true). That flag then makes
+     every later browser resize re-read the canvas's *current* CSS box
+     (now already inflated by the border from the *previous* reading) and
+     push it straight into LVGL's display resolution via
+     lv_display_set_resolution() -- a compounding +2px-per-resize growth,
+     confirmed live (canvas.width actually observed climbing 800 -> 802 ->
+     804... across repeated resizes), while TabletGui's own layout stays
+     fixed at 800x1280, so the canvas just keeps stretching past it,
+     showing raw/black canvas background in the new area. outline draws
+     the same visible line without adding to the box that
+     getBoundingClientRect() (and so this probe) measures, so the 1x1
+     probe reads back 1x1 as intended and external_size stays false. */
+  #canvas { outline: 1px solid #ccc; margin-top: 1rem; display: block; position: absolute; left: -99999px; top: 0; }
   #canvas.shown { position: static; left: auto; }
   #tabletUiText { display: none; }
 </style>
