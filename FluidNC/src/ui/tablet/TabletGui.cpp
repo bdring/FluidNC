@@ -2798,11 +2798,23 @@ void TabletGui::buildMdi(lv_obj_t* screen) {
     _mdiPanel                             = make_area(_overlay, panel_margin, panel_top_margin, panel_w, panel_h, _theme.numpad_bg);
     lv_obj_remove_flag(_mdiPanel, LV_OBJ_FLAG_SCROLLABLE);
 
-    make_area(_mdiPanel, 0, 0, panel_w, kExpandTopRowH, _theme.files_bg);
-    lv_obj_t* mdiTitle = make_label(_mdiPanel, 12, 8, 200, kExpandTopRowH - 16, "MDI", _f28);
+    // Matches the Spindle/Probe panes' title strip size/font, not
+    // kExpandTopRowH/_f32/kMessagesBtnSize (the Files/Messages
+    // convention) -- see Spindle's own comment on why that stripe looked
+    // oversized for a pane with this few controls.
+    static constexpr int topRowH      = 40;
+    static constexpr int closeBtnSize = 32;
+    make_area(_mdiPanel, 0, 0, panel_w, topRowH, _theme.files_bg);
+    lv_obj_t* mdiTitle = make_label(_mdiPanel, 12, (topRowH - 32) / 2, 200, 32, "MDI", _f28);
     lv_obj_set_style_text_color(mdiTitle, lv_color_black(), 0);
-    make_button(
-        LV_SYMBOL_DOWN, _mdiPanel, panel_w - kMessagesBtnSize - 8, 8, kMessagesBtnSize, kMessagesBtnSize, _f24, &TabletGui::onMdiCloseClick);
+    make_button(LV_SYMBOL_DOWN,
+                _mdiPanel,
+                panel_w - closeBtnSize - 8,
+                (topRowH - closeBtnSize) / 2,
+                closeBtnSize,
+                closeBtnSize,
+                _f20,
+                &TabletGui::onMdiCloseClick);
 
     static constexpr int rowH   = 56;
     static constexpr int rowGap = 10;
@@ -2811,7 +2823,7 @@ void TabletGui::buildMdi(lv_obj_t* screen) {
     int                  boxW   = panel_w - boxX * 2 - playW - 8;
 
     for (int i = 0; i < 4; i++) {
-        int       y   = kExpandTopRowH + 12 + i * (rowH + rowGap);
+        int       y   = topRowH + 12 + i * (rowH + rowGap);
         lv_obj_t* box = lv_textarea_create(_mdiPanel);
         lv_textarea_set_one_line(box, true);
         lv_obj_set_pos(box, boxX, y);
@@ -2850,7 +2862,7 @@ void TabletGui::buildMdi(lv_obj_t* screen) {
     static constexpr int ddH     = 44;
     static constexpr int ddGap   = 16;
     static constexpr int labelH  = 24;
-    int                  modalY  = kExpandTopRowH + 12 + 4 * (rowH + rowGap) + 8;
+    int                  modalY  = topRowH + 12 + 4 * (rowH + rowGap) + 8;
     int                  modalX  = boxX;
     // Captured before modalY is reused for the command dropdown row
     // below -- _mdiSysParamOverlay (built after both rows) covers the
