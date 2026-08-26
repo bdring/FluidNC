@@ -17,7 +17,8 @@ namespace {
         int                    refresh_files_count = 0;
         std::vector<std::string> errors;
         std::vector<std::string> json_msgs;
-        std::vector<std::string> probe_failures;
+        std::vector<std::string>        probe_failures;
+        std::vector<std::vector<float>> probe_successes;
 
         void update_state(const GrblState& state) override { states.push_back(state); }
         void update_modal(const GrblModal& modal) override { modals.push_back(modal); }
@@ -30,6 +31,7 @@ namespace {
         void handle_error(const std::string& msg) override { errors.push_back(msg); }
         void handle_ok() override { ok_count++; }
         void probe_failed(const std::string& msg) override { probe_failures.push_back(msg); }
+        void probe_succeeded(const std::vector<float>& mpos) override { probe_successes.push_back(mpos); }
         void handle_json(const std::string& msg) override { json_msgs.push_back(msg); }
     };
 
@@ -240,21 +242,56 @@ namespace {
         EXPECT_FALSE(parser.handle_message("some random log line"));
     }
 
-    TEST(GrblParser, ProbeResultFailure) {
+    // A "[PRB:...]" line is only recognized as the result of a probe this
+    // parser was told to expect (begin_probing()) -- an unrelated one
+    // (nothing called begin_probing() first) is parsed but not reported
+    // to the callback at all, avoiding misattributing it to whichever UI
+    // action happens to be watching.
+    TEST(GrblParser, ProbeResultIgnoredWithoutBeginProbing) {
         RecordingCallback cb;
         GrblParser        parser(cb);
 
         EXPECT_TRUE(parser.handle_message("[PRB:0.000,0.000,0.000:0]"));
-        ASSERT_EQ(cb.probe_failures.size(), 1u);
-        EXPECT_EQ(cb.probe_failures[0], "Probe Failed");
+        EXPECT_EQ(cb.probe_failures.size(), 0u);
+        EXPECT_EQ(cb.probe_successes.size(), 0u);
     }
 
-    TEST(GrblParser, ProbeResultSuccessNoCallback) {
+    TEST(GrblParser, ProbeResultFailure) {
         RecordingCallback cb;
         GrblParser        parser(cb);
 
+        parser.begin_probing();
+        EXPECT_TRUE(parser.handle_message("[PRB:0.000,0.000,0.000:0]"));
+        ASSERT_EQ(cb.probe_failures.size(), 1u);
+        EXPECT_EQ(cb.probe_failures[0], "Probe Failed");
+        EXPECT_EQ(cb.probe_successes.size(), 0u);
+    }
+
+    TEST(GrblParser, ProbeResultSuccess) {
+        RecordingCallback cb;
+        GrblParser        parser(cb);
+
+        parser.begin_probing();
         EXPECT_TRUE(parser.handle_message("[PRB:1.000,2.000,3.000:1]"));
         EXPECT_EQ(cb.probe_failures.size(), 0u);
+        ASSERT_EQ(cb.probe_successes.size(), 1u);
+        ASSERT_EQ(cb.probe_successes[0].size(), 3u);
+        EXPECT_FLOAT_EQ(cb.probe_successes[0][0], 1.0f);
+        EXPECT_FLOAT_EQ(cb.probe_successes[0][1], 2.0f);
+        EXPECT_FLOAT_EQ(cb.probe_successes[0][2], 3.0f);
+    }
+
+    // begin_probing() only covers the *next* result -- once
+    // handle_message() has dispatched it (success or failure), a later,
+    // unrelated "[PRB:...]" shouldn't be reported either.
+    TEST(GrblParser, ProbeResultNotStickyAfterDispatch) {
+        RecordingCallback cb;
+        GrblParser        parser(cb);
+
+        parser.begin_probing();
+        EXPECT_TRUE(parser.handle_message("[PRB:1.000,2.000,3.000:1]"));
+        EXPECT_TRUE(parser.handle_message("[PRB:4.000,5.000,6.000:1]"));
+        EXPECT_EQ(cb.probe_successes.size(), 1u);
     }
 
 }  // namespace

@@ -621,8 +621,12 @@ void TabletGui::NumEntry::makeButtons() {
     lv_color_t green = lv_palette_darken(LV_PALETTE_GREEN, 3);
     lv_color_t fg    = _owner->_theme.fg;
 
-    // Row 0: no Goto/Home (those are DRO-specific) -- just Set, next to
-    // the display.
+    // Row 0: no Goto/Home (those are DRO-specific) -- Set next to the
+    // display, and unit-conversion buttons in the two cells the display
+    // (colspan 2, cols 1-2) doesn't use, converting whatever's currently
+    // typed in place rather than needing it retyped by hand.
+    makeBasicButton(">in", 0, 0, fg, true);
+    makeBasicButton(">mm", 3, 0, fg, true);
     makeBasicButton("Set", 4, 0, red, true);
 
     makeBasicButton("1", 0, 2, fg, true);
@@ -760,6 +764,14 @@ void TabletGui::NumEntry::handleButton(lv_obj_t* btn) {
         } else {
             lv_textarea_set_text(_display, ("-" + current).c_str());
         }
+    } else if (strcmp(text, ">in") == 0) {
+        char buf[32];
+        snprintf(buf, sizeof(buf), "%.4f", atof(current.c_str()) / 25.4);
+        lv_textarea_set_text(_display, buf);
+    } else if (strcmp(text, ">mm") == 0) {
+        char buf[32];
+        snprintf(buf, sizeof(buf), "%.4f", atof(current.c_str()) * 25.4);
+        lv_textarea_set_text(_display, buf);
     } else if (strcmp(text, "Set") == 0) {
         if (_onSet) {
             _onSet(current);
@@ -845,7 +857,7 @@ void TabletGui::onMenuChanged(lv_event_t* e) {
     if (name == "Home") {
         self->sendCommand("$H");
     } else if (name == "Probe") {
-        // Not implemented in the Python original either.
+        self->showProbePane();
     } else if (name == "Unlock") {
         self->sendCommand("$X");
     } else if (name == "Reset") {
@@ -1495,44 +1507,68 @@ void TabletGui::update_state(const GrblState& state) {
     if (!state.stateName.empty()) {
         lv_label_set_text(_state_name, state.stateName.c_str());
         canClick = state.stateName != "Run" && state.stateName != "Hold";
-        for (auto* dro : _dros) {
-            dro->arm(canClick);
-        }
-        if (state.stateName == "Sleep") {
-            set_left_button(nullptr, "", RunAction::None);
-            set_right_button(&_theme.red, "Reset", RunAction::StopAndRecover);
-        } else if (state.stateName == "Alarm") {
-            set_left_button(&_theme.yellow, "Unlock", RunAction::Unlock);
-            set_right_button(&_theme.red, "Reset", RunAction::StopAndRecover);
-        } else if (state.stateName == "Idle") {
-            setRunControls();
-        } else if (state.stateName == "Door1") {
-            set_left_button(nullptr, "", RunAction::None);
-            set_right_button(&_theme.red, "Stop", RunAction::StopAndRecover);
-        } else if (state.stateName == "Door0" || state.stateName == "Hold") {
-            set_left_button(&_theme.green, "Resume", RunAction::Resume);
-            set_right_button(&_theme.red, "Stop", RunAction::StopAndRecover);
-        } else if (state.stateName == "Run") {
-            if (_previous_state == "Idle") {
-                _startTime = milliseconds();
-                _toolpathDisplayer.resetLowestZ();
-            } else {
-                uint32_t elapsed = (milliseconds() - _startTime) / 1000;
-                char     buf[16];
-                snprintf(buf, sizeof(buf), "%u:%02u", elapsed / 60, elapsed % 60);
-                lv_label_set_text(_runtime, buf);
+        // Everything below this point that touches _btnStart/_btnStop
+        // (set_left_button()/set_right_button(), and setRunControls())
+        // is one-time state-entry setup -- gated on the state actually
+        // having changed, not run again on every single status report
+        // (most states get many while they're the current one). This
+        // isn't just wasted work: relabeling a button (lv_label_set_text
+        // on _btnStart/_btnStop's child) resizes that label, since
+        // unlike make_button()'s own labels these aren't pinned to
+        // lv_pct(100) -- and doing that to a button the user has a
+        // finger down on, mid-press, was found (via a live debugging
+        // session -- LVGL's CLICKED event confirmed to simply never
+        // fire) to reliably prevent LVGL's press tracking from ever
+        // completing into a click. Hold's own status-report cadence
+        // apparently collides with a tap on "Resume" consistently enough
+        // that it looked, from the outside, like the whole UI had
+        // frozen -- rendering (this same function's other, unconditional
+        // updates) kept working the entire time.
+        bool stateChanged = state.stateName != _previous_state;
+        if (stateChanged) {
+            for (auto* dro : _dros) {
+                dro->arm(canClick);
             }
-            set_left_button(nullptr, LV_SYMBOL_PLAY, RunAction::None);
-            set_right_button(&_theme.red, LV_SYMBOL_PAUSE, RunAction::Pause);
-        } else if (state.stateName == "Home") {
-            set_left_button(nullptr, LV_SYMBOL_PLAY, RunAction::None);
-            set_right_button(&_theme.red, LV_SYMBOL_STOP, RunAction::StopAndRecover);
-        } else if (state.stateName == "Jog") {
-            set_left_button(nullptr, LV_SYMBOL_PLAY, RunAction::None);
-            set_right_button(&_theme.red, LV_SYMBOL_PAUSE, RunAction::Pause);
-        } else if (state.stateName == "Check") {
-            set_left_button(nullptr, LV_SYMBOL_PLAY, RunAction::None);
-            set_right_button(&_theme.red, LV_SYMBOL_STOP, RunAction::StopAndRecover);
+            if (state.stateName == "Sleep") {
+                set_left_button(nullptr, "", RunAction::None);
+                set_right_button(&_theme.red, "Reset", RunAction::StopAndRecover);
+            } else if (state.stateName == "Alarm") {
+                set_left_button(&_theme.yellow, "Unlock", RunAction::Unlock);
+                set_right_button(&_theme.red, "Reset", RunAction::StopAndRecover);
+            } else if (state.stateName == "Idle") {
+                setRunControls();
+            } else if (state.stateName == "Door1") {
+                set_left_button(nullptr, "", RunAction::None);
+                set_right_button(&_theme.red, "Stop", RunAction::StopAndRecover);
+            } else if (state.stateName == "Door0" || state.stateName == "Hold") {
+                set_left_button(&_theme.green, "Resume", RunAction::Resume);
+                set_right_button(&_theme.red, "Stop", RunAction::StopAndRecover);
+            } else if (state.stateName == "Run") {
+                set_left_button(nullptr, LV_SYMBOL_PLAY, RunAction::None);
+                set_right_button(&_theme.red, LV_SYMBOL_PAUSE, RunAction::Pause);
+            } else if (state.stateName == "Home") {
+                set_left_button(nullptr, LV_SYMBOL_PLAY, RunAction::None);
+                set_right_button(&_theme.red, LV_SYMBOL_STOP, RunAction::StopAndRecover);
+            } else if (state.stateName == "Jog") {
+                set_left_button(nullptr, LV_SYMBOL_PLAY, RunAction::None);
+                set_right_button(&_theme.red, LV_SYMBOL_PAUSE, RunAction::Pause);
+            } else if (state.stateName == "Check") {
+                set_left_button(nullptr, LV_SYMBOL_PLAY, RunAction::None);
+                set_right_button(&_theme.red, LV_SYMBOL_STOP, RunAction::StopAndRecover);
+            }
+        }
+        // Unlike the one-time setup above, the elapsed-time clock
+        // legitimately needs updating on every Run report -- it's text
+        // only, not a relabel of a clickable button, so it doesn't carry
+        // the same press-tracking risk.
+        if (state.stateName == "Run" && _previous_state != "Idle") {
+            uint32_t elapsed = (milliseconds() - _startTime) / 1000;
+            char     buf[16];
+            snprintf(buf, sizeof(buf), "%u:%02u", elapsed / 60, elapsed % 60);
+            lv_label_set_text(_runtime, buf);
+        } else if (state.stateName == "Run" && stateChanged) {
+            _startTime = milliseconds();
+            _toolpathDisplayer.resetLowestZ();
         }
         // A job is active -- running or paused mid-job -- for exactly
         // these three state names; jogging isn't useful in any of them,
@@ -1638,6 +1674,43 @@ void TabletGui::handle_error(const std::string& msg) {
 
 void TabletGui::probe_failed(const std::string& msg) {
     add_message(msg);
+    if (_probeResultLabel) {
+        lv_label_set_text(_probeResultLabel, ("FAILED\n" + msg).c_str());
+        lv_obj_set_style_bg_color(_probeIndicator, _theme.red, 0);
+    }
+}
+
+// mpos is machine position for every configured axis (see
+// GrblParser::grbl_get_probe_result()'s own comment on units following
+// whatever $13 has FluidNC set to report in) -- only _lastProbedAxis
+// (set by executeProbe() right before sending the probe command) is
+// actually shown, same as FluidTouch's own single-axis result display.
+void TabletGui::probe_succeeded(const std::vector<float>& mpos) {
+    if (!_probeResultLabel) {
+        return;
+    }
+    int axisIdx = -1;
+    switch (_lastProbedAxis) {
+        case 'X':
+            axisIdx = 0;
+            break;
+        case 'Y':
+            axisIdx = 1;
+            break;
+        case 'Z':
+            axisIdx = 2;
+            break;
+        default:
+            break;
+    }
+    char result[64];
+    if (axisIdx >= 0 && axisIdx < (int)mpos.size()) {
+        snprintf(result, sizeof(result), "SUCCESS\n%c: %.3f", _lastProbedAxis, mpos[axisIdx]);
+    } else {
+        snprintf(result, sizeof(result), "SUCCESS");
+    }
+    lv_label_set_text(_probeResultLabel, result);
+    lv_obj_set_style_bg_color(_probeIndicator, _theme.green, 0);
 }
 
 void TabletGui::handle_json(const std::string& msg) {
@@ -1685,6 +1758,7 @@ void TabletGui::build(lv_obj_t* screen) {
     y = buildMessages(screen, y);
     buildSpindle(screen);
     buildMdi(screen);
+    buildProbe(screen);
     buildNumpad(screen);
     finishStartup(screen);
 }
@@ -1707,7 +1781,7 @@ int TabletGui::buildRunBar(lv_obj_t* screen, int y) {
     set_left_button(nullptr, LV_SYMBOL_PLAY, RunAction::None);
     set_right_button(nullptr, LV_SYMBOL_STOP, RunAction::None);
 
-    _ddmenu = make_dropdown(_run_area, 681, 11, 111, 50, "Home\nProbe\nUnlock\nReset\nSpindle\nMDI", _f28, false);
+    _ddmenu = make_dropdown(_run_area, 681, 11, 111, 50, "Home\nUnlock\nReset\nProbe\nSpindle\nMDI", _f28, false);
     lv_dropdown_set_text(_ddmenu, "Menu");
     lv_obj_add_event_cb(_ddmenu, &TabletGui::onMenuChanged, LV_EVENT_VALUE_CHANGED, this);
 
@@ -2178,6 +2252,9 @@ void TabletGui::collapseExpandedPanels() {
     }
     if (!lv_obj_has_flag(_mdiPanel, LV_OBJ_FLAG_HIDDEN)) {
         hideMdiPane();
+    }
+    if (!lv_obj_has_flag(_probePanel, LV_OBJ_FLAG_HIDDEN)) {
+        hideProbePane();
     }
 }
 
@@ -3338,6 +3415,258 @@ void TabletGui::onMdiPlayClick(lv_event_t* e) {
     if (text && *text) {
         self->sendCommand(text);
     }
+}
+
+// ============================================================================
+// Probe pane -- see its header comment for the FluidTouch design this is
+// based on.
+// ============================================================================
+
+void TabletGui::buildProbe(lv_obj_t* screen) {
+    // Same size/position as the MDI pane -- sits between the DRO bar and
+    // the messages pane, not full-screen like Files/Messages/Spindle.
+    static constexpr int panel_margin     = 2;
+    int                  panel_top_margin = _droBottomY + 6;
+    int                  panel_w          = WIDTH - panel_margin * 2;
+    int                  panel_h          = _messagesDockY - panel_top_margin - 6;
+    _probePanel                           = make_area(_overlay, panel_margin, panel_top_margin, panel_w, panel_h, _theme.numpad_bg);
+    lv_obj_remove_flag(_probePanel, LV_OBJ_FLAG_SCROLLABLE);
+
+    make_area(_probePanel, 0, 0, panel_w, kExpandTopRowH, _theme.files_bg);
+    lv_obj_t* probeTitle = make_label(_probePanel, 12, 8, 200, kExpandTopRowH - 16, "Probe", _f28);
+    lv_obj_set_style_text_color(probeTitle, lv_color_black(), 0);
+    make_button(LV_SYMBOL_DOWN,
+                _probePanel,
+                panel_w - kMessagesBtnSize - 8,
+                8,
+                kMessagesBtnSize,
+                kMessagesBtnSize,
+                _f24,
+                &TabletGui::onProbeCloseClick);
+
+    // ---- Left column: X-/X+/Y-/Y+/Z- axis buttons, one labeled section
+    // per axis. No Z+ -- probing is one-directional into the material
+    // (matching FluidTouch's own reasoning). ----
+    static constexpr int leftX          = 20;
+    static constexpr int axisBtnW       = 130;
+    static constexpr int axisBtnH       = 56;
+    static constexpr int axisBtnGap     = 14;
+    static constexpr int axisHeaderH    = 26;
+    static constexpr int axisHeaderGap  = 4;
+    static constexpr int axisSectionGap = 22;
+    int                  contentTop     = kExpandTopRowH + 20;
+
+    // Packs axis+direction into the button's user_data for the shared
+    // onProbeAxisClick() handler to unpack -- same idiom as
+    // onMdiSysParamGroupChanged() packing a bool into user_data.
+    auto addAxisButton = [&](const char* text, int x, int y, char axis, char direction) {
+        lv_obj_t* btn = lv_obj_get_parent(make_button(text, _probePanel, x, y, axisBtnW, axisBtnH, _f24, &TabletGui::onProbeAxisClick));
+        lv_obj_set_user_data(btn, (void*)(intptr_t)((axis << 8) | (uint8_t)direction));
+    };
+
+    int xHeaderY = contentTop;
+    int xBtnY    = xHeaderY + axisHeaderH + axisHeaderGap;
+    make_label(_probePanel, leftX, xHeaderY, 2 * axisBtnW + axisBtnGap, axisHeaderH, "X Axis", _f20);
+    addAxisButton("X-", leftX, xBtnY, 'X', '-');
+    addAxisButton("X+", leftX + axisBtnW + axisBtnGap, xBtnY, 'X', '+');
+
+    int yHeaderY = xBtnY + axisBtnH + axisSectionGap;
+    int yBtnY    = yHeaderY + axisHeaderH + axisHeaderGap;
+    make_label(_probePanel, leftX, yHeaderY, 2 * axisBtnW + axisBtnGap, axisHeaderH, "Y Axis", _f20);
+    addAxisButton("Y-", leftX, yBtnY, 'Y', '-');
+    addAxisButton("Y+", leftX + axisBtnW + axisBtnGap, yBtnY, 'Y', '+');
+
+    int zHeaderY = yBtnY + axisBtnH + axisSectionGap;
+    int zBtnY    = zHeaderY + axisHeaderH + axisHeaderGap;
+    make_label(_probePanel, leftX, zHeaderY, 2 * axisBtnW + axisBtnGap, axisHeaderH, "Z Axis", _f20);
+    addAxisButton("Z-", leftX, zBtnY, 'Z', '-');
+
+    // ---- Right column: Feed Rate / Max Distance / Retract / Probe
+    // Thickness parameters, each a label + value button (opens
+    // _numEntry, same idiom as the Spindle pane's Tool/Speed fields) +
+    // unit label. Sized (with paramUnitW's own right edge) to stay
+    // within panel_w -- this previously ran past it, clipping the unit
+    // labels off the edge of the window.
+    static constexpr int rightX      = leftX + 2 * axisBtnW + axisBtnGap + 30;
+    static constexpr int rowH        = 56;
+    static constexpr int rowGap      = 16;
+    static constexpr int paramLabelW = 190;
+    static constexpr int paramValueW = 100;
+    static constexpr int paramUnitW  = 100;
+    int                  valueX      = rightX + paramLabelW + 8;
+    int                  unitX       = valueX + paramValueW + 8;
+
+    // idx matches onProbeValueClick()'s switch: 0=feed, 1=dist,
+    // 2=retract, 3=thickness.
+    auto addParamField = [&](const char* label, const char* unit, int y, int idx, const std::string& initial, lv_obj_t*& valueLabel) {
+        make_label(_probePanel, rightX, y, paramLabelW, rowH, label, _f20);
+        lv_obj_t* btn = lv_obj_get_parent(valueLabel = make_button(initial, _probePanel, valueX, y, paramValueW, rowH, _f24,
+                                                                    &TabletGui::onProbeValueClick));
+        lv_obj_set_user_data(btn, (void*)(intptr_t)idx);
+        make_label(_probePanel, unitX, y, paramUnitW, rowH, unit, _f18);
+    };
+
+    int feedY      = contentTop;
+    int distY      = feedY + rowH + rowGap;
+    int retractY   = distY + rowH + rowGap;
+    int thicknessY = retractY + rowH + rowGap;
+    addParamField("Feed Rate:", "mm/min", feedY, 0, _probeFeed, _probeFeedLabel);
+    addParamField("Max Distance:", "mm", distY, 1, _probeDist, _probeDistLabel);
+    addParamField("Retract:", "mm", retractY, 2, _probeRetract, _probeRetractLabel);
+    addParamField("Probe Thickness:", "mm", thicknessY, 3, _probeThickness, _probeThicknessLabel);
+
+    // ---- Result readout, below both columns. Left below by _numEntry
+    // when it's open, same trade-off as the Spindle pane's M3/4/5 row --
+    // not needed while typing a parameter's value. ----
+    int buttonsBottomY = std::max(zBtnY + axisBtnH, thicknessY + rowH);
+    int resultY         = buttonsBottomY + 40;
+
+    _probeIndicator = lv_obj_create(_probePanel);
+    lv_obj_set_size(_probeIndicator, 20, 20);
+    lv_obj_set_pos(_probeIndicator, leftX, resultY);
+    lv_obj_set_style_radius(_probeIndicator, 10, 0);
+    lv_obj_set_style_bg_color(_probeIndicator, _theme.gray, 0);
+    lv_obj_set_style_border_width(_probeIndicator, _theme.border_width, 0);
+    lv_obj_set_style_border_color(_probeIndicator, _theme.border_color, 0);
+    lv_obj_remove_flag(_probeIndicator, LV_OBJ_FLAG_SCROLLABLE);
+
+    make_label(_probePanel, leftX + 32, resultY - 4, 300, 28, "PROBE RESULT", _f24);
+
+    static constexpr int resultBoxH = 80;
+    lv_obj_t*            resultBox  = make_area(_probePanel, leftX, resultY + 34, panel_w - 2 * leftX, resultBoxH, _theme.highlight_bg);
+    _probeResultLabel               = make_label(resultBox, 0, 0, panel_w - 2 * leftX, resultBoxH, "No probe data", _f24);
+    _probeResultBottomY             = resultY + 34 + resultBoxH;
+
+    // See _numEntry's own comment: reparented per-attach, so no fixed
+    // home here -- onProbeValueClick() centers it in the space between
+    // _probeResultBottomY and this panel's own bottom edge each time a
+    // field is tapped.
+
+    lv_obj_add_flag(_probePanel, LV_OBJ_FLAG_HIDDEN);
+}
+
+void TabletGui::showProbePane() {
+    collapseExpandedPanels();
+    lv_obj_remove_flag(_probePanel, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_move_foreground(_overlay);
+    lv_obj_move_foreground(_probePanel);
+}
+
+void TabletGui::hideProbePane() {
+    lv_obj_add_flag(_probePanel, LV_OBJ_FLAG_HIDDEN);
+}
+
+void TabletGui::onProbeCloseClick(lv_event_t* e) {
+    static_cast<TabletGui*>(lv_event_get_user_data(e))->hideProbePane();
+}
+
+void TabletGui::onProbeAxisClick(lv_event_t* e) {
+    auto*   self = static_cast<TabletGui*>(lv_event_get_user_data(e));
+    intptr_t packed = (intptr_t)lv_obj_get_user_data(lv_event_get_target_obj(e));
+    char    axis      = (char)((packed >> 8) & 0xff);
+    char    direction = (char)(packed & 0xff);
+    self->executeProbe(axis, direction);
+}
+
+void TabletGui::onProbeValueClick(lv_event_t* e) {
+    auto* self = static_cast<TabletGui*>(lv_event_get_user_data(e));
+    int   idx  = (int)(intptr_t)lv_obj_get_user_data(lv_event_get_target_obj(e));
+
+    std::string* value;
+    lv_obj_t*    label;
+    int          maxDigits;
+    switch (idx) {
+        case 0:
+            value     = &self->_probeFeed;
+            label     = self->_probeFeedLabel;
+            maxDigits = 5;
+            break;
+        case 1:
+            value     = &self->_probeDist;
+            label     = self->_probeDistLabel;
+            maxDigits = 4;
+            break;
+        case 2:
+            value     = &self->_probeRetract;
+            label     = self->_probeRetractLabel;
+            maxDigits = 4;
+            break;
+        default:
+            value     = &self->_probeThickness;
+            label     = self->_probeThicknessLabel;
+            maxDigits = 5;
+            break;
+    }
+    // Centered (both axes) in the space below the result box -- see
+    // _probeResultBottomY's declaration -- rather than the fixed
+    // "bottom of panel minus a constant" spot other panes use, since
+    // here that space is a real leftover rectangle, not just "whatever's
+    // not covered by fixed lower controls".
+    static constexpr int numEntryW = 600;
+    static constexpr int numEntryH = 330;
+    int                  panel_w   = lv_obj_get_width(self->_probePanel);
+    int                  panel_h   = lv_obj_get_height(self->_probePanel);
+    int                  spaceH    = panel_h - self->_probeResultBottomY;
+    self->_numEntry.attach(
+        [value, label](const std::string& text) {
+            *value = text;
+            lv_label_set_text(label, text.c_str());
+        },
+        [value]() { return *value; },
+        maxDigits,
+        lv_event_get_target_obj(e),
+        self->_probePanel,
+        (panel_w - numEntryW) / 2,
+        self->_probeResultBottomY + (spaceH - numEntryH) / 2);
+}
+
+// Mirrors FluidTouch's executeProbe(): G91 (incremental) so the signed
+// distance below is relative to the current position, then
+// G38.2 <axis><+-dist> F<feed> [P<thickness>], an optional retract move
+// back off the surface, then whatever distance mode (G90/G91) was
+// actually active before this -- read back from _distance_mode's own
+// displayed text (same idiom as in_inches() reading _units) rather than
+// keeping a separate modal-state member.
+void TabletGui::executeProbe(char axis, char direction) {
+    float feed      = atof(_probeFeed.c_str());
+    float maxDist   = atof(_probeDist.c_str());
+    float retract   = atof(_probeRetract.c_str());
+    float thickness = atof(_probeThickness.c_str());
+
+    if (feed <= 0 || maxDist <= 0) {
+        lv_label_set_text(_probeResultLabel, "Error: invalid feed rate or distance");
+        return;
+    }
+
+    _lastProbedAxis = axis;
+
+    char status[32];
+    snprintf(status, sizeof(status), "Probing %c%c...", axis, direction);
+    lv_label_set_text(_probeResultLabel, status);
+    lv_obj_set_style_bg_color(_probeIndicator, _theme.gray, 0);
+
+    std::string savedDistanceMode = lv_label_get_text(lv_obj_get_child(_distance_mode, 0));
+
+    sendCommand("G91");
+
+    char cmd[128];
+    float signedDist = (direction == '-') ? -maxDist : maxDist;
+    if (thickness > 0.001f) {
+        snprintf(cmd, sizeof(cmd), "G38.2 %c%.3f F%.0f P%.2f", axis, signedDist, feed, thickness);
+    } else {
+        snprintf(cmd, sizeof(cmd), "G38.2 %c%.3f F%.0f", axis, signedDist, feed);
+    }
+    _grbl.begin_probing();
+    sendCommand(cmd);
+
+    if (retract > 0.001f) {
+        // Retract in the opposite direction from the probe move.
+        char retractCmd[64];
+        snprintf(retractCmd, sizeof(retractCmd), "G0 %c%.2f", axis, (direction == '-') ? retract : -retract);
+        sendCommand(retractCmd);
+    }
+
+    sendCommand(savedDistanceMode);
 }
 
 void TabletGui::buildNumpad(lv_obj_t* screen) {

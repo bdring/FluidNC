@@ -78,6 +78,7 @@ public:
     virtual void handle_error(const std::string& msg) {}
     virtual void handle_ok() {}
     virtual void probe_failed(const std::string& msg) {}
+    virtual void probe_succeeded(const std::vector<float>& mpos) {}
     virtual void handle_json(const std::string& msg) {}
     virtual void finalize_probing() {}
 
@@ -96,6 +97,13 @@ public:
     bool handle_message(const std::string& msg);
 
     bool running() const { return _running; }
+
+    // Call right before sending a probe command (G38.x) so the next
+    // "[PRB:...]" response (or an ALARM/Hold/Door line, if the probe
+    // faults instead) is recognized as this probe's own result -- both
+    // paths clear this again once they've dispatched it, so it's not
+    // sticky across unrelated later ALARM/Hold/Door lines.
+    void begin_probing() { _is_probing = true; }
 
 private:
     GrblParserCallback& _callback;

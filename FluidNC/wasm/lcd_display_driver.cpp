@@ -21,6 +21,11 @@
 #include "drivers/sdl/lv_sdl_window.h"
 #include "drivers/sdl/lv_sdl_mouse.h"
 
+#ifdef __EMSCRIPTEN__
+#    include <emscripten/proxying.h>
+#    include <emscripten/threading.h>
+#endif
+
 // Matches the real Waveshare panel's physical size (displays_config.h's
 // SCREEN_DEFAULT) so this behaves the same as the P4 hardware, blank
 // space below the UI included -- not the tablet UI's own smaller native
@@ -28,7 +33,7 @@
 #define WASM_DISPLAY_WIDTH 800
 #define WASM_DISPLAY_HEIGHT 1280
 
-lv_display_t* lcd_display_init() {
+static lv_display_t* create_window_and_mouse() {
     lv_display_t* display = lv_sdl_window_create(WASM_DISPLAY_WIDTH, WASM_DISPLAY_HEIGHT);
     // lv_sdl_window_create() makes the SDL window (the <canvas>, on
     // Emscripten) resizable by default, and TabletGui's own layout is
@@ -42,6 +47,41 @@ lv_display_t* lcd_display_init() {
     // demo/index.html's #canvas CSS instead -- see its own comment.
     lv_sdl_mouse_create();
     return display;
+}
+
+lv_display_t* lcd_display_init() {
+#ifdef __EMSCRIPTEN__
+    // lv_sdl_window_create()/lv_sdl_mouse_create() call
+    // emscripten_set_mousedown_callback_on_thread() et al, which register
+    // Emscripten's browser event listeners to deliver into whichever thread
+    // calls them -- normally this one (LCDChannel::init() runs on FluidNC's
+    // own dedicated wasm_main.cpp thread, not the browser's real main
+    // thread). That cross-thread HTML5-event-callback delivery path turned
+    // out to silently stop working once a job enters Hold (mousedown events
+    // would stop reaching lv_sdl_mouse_handler() -- confirmed via extensive
+    // devtools tracing that the browser's main thread runs its listener and
+    // successfully hands the event off, but this thread's own runtime never
+    // executes the proxied callback afterward), so this instead runs
+    // SDL_Init()/mouse setup synchronously on the real main thread via
+    // emscripten_proxy_sync(). Emscripten's browser listeners then target
+    // main directly (no cross-thread callback proxy needed for that leg at
+    // all); SDL's own internal event queue (a separate, genuinely
+    // thread-safe producer/consumer structure, unrelated to the broken
+    // mechanism) carries the event the rest of the way to whichever thread
+    // later calls SDL_PollEvent() (still this one, via LCDChannel::handle()
+    // -> lv_timer_handler()). This is a one-time startup call, so it
+    // doesn't matter that the browser main thread is a different thread
+    // from here.
+    static lv_display_t* result = nullptr;
+    emscripten_proxy_sync(
+        emscripten_proxy_get_system_queue(),
+        emscripten_main_runtime_thread_id(),
+        [](void*) { result = create_window_and_mouse(); },
+        nullptr);
+    return result;
+#else
+    return create_window_and_mouse();
+#endif
 }
 
 #endif  // FLUIDNC_LCD_DISPLAY

@@ -141,6 +141,7 @@ private:
     void handle_error(const std::string& msg) override;
     void handle_ok() override {}
     void probe_failed(const std::string& msg) override;
+    void probe_succeeded(const std::vector<float>& mpos) override;
     void handle_json(const std::string& msg) override;
 
     // ---- FluidNCJsonCallback ----
@@ -435,24 +436,24 @@ private:
     std::deque<std::string> _messageLines;
 
     // Shared transparent full-screen catcher behind the messages, files,
-    // spindle, and MDI expanded panels (similar look to the numpad popup:
-    // a transparent full-screen catcher plus an opaque panel). All four
-    // panels are mutually exclusive to show -- they occupy essentially
-    // the same screen area -- but are built as children of this one
-    // overlay rather than each getting its own identical copy -- see
-    // buildOverlay(). Visibility is controlled per panel (each one's own
-    // HIDDEN flag), not on the overlay, since hiding the shared overlay
-    // would hide all of them at once.
+    // spindle, MDI, and probe expanded panels (similar look to the numpad
+    // popup: a transparent full-screen catcher plus an opaque panel). All
+    // five panels are mutually exclusive to show -- they occupy
+    // essentially the same screen area -- but are built as children of
+    // this one overlay rather than each getting its own identical copy
+    // -- see buildOverlay(). Visibility is controlled per panel (each
+    // one's own HIDDEN flag), not on the overlay, since hiding the
+    // shared overlay would hide all of them at once.
     lv_obj_t* _overlay = nullptr;
     void      buildOverlay(lv_obj_t* screen);
 
     // Enforces the mutual exclusion above: called at the start of
-    // expandFiles()/expandMessages()/showSpindlePane()/showMdiPane(),
-    // before that function shows its own panel, so opening any one of
-    // them collapses whichever other one happened to already be open
-    // (e.g. opening the MDI pane while the spindle pane is expanded
-    // collapses the spindle pane first) rather than stacking on top of
-    // it.
+    // expandFiles()/expandMessages()/showSpindlePane()/showMdiPane()/
+    // showProbePane(), before that function shows its own panel, so
+    // opening any one of them collapses whichever other one happened to
+    // already be open (e.g. opening the MDI pane while the spindle pane
+    // is expanded collapses the spindle pane first) rather than stacking
+    // on top of it.
     void collapseExpandedPanels();
 
     // The docked messages bar is deliberately short -- the last few
@@ -777,6 +778,47 @@ private:
     int         _mdiSysParamGroupIdx   = 0;      // index behind _mdiSysParamAxisDD's current selection
     static void onMdiSysParamGroupChanged(lv_event_t* e);
     static void onMdiSysParamAxisChanged(lv_event_t* e);
+
+    // ---- Probe pane (X-/X+/Y-/Y+/Z- buttons, Feed/Max Distance/Retract/
+    // Probe Thickness parameters, and a result readout -- opened via the
+    // dropdown menu's "Probe" item, same shape/size as the MDI pane, i.e.
+    // sitting between the DRO bar and the messages pane rather than
+    // covering the whole screen like Files/Messages/Spindle). Loosely
+    // modeled on jeyeager65/FluidTouch's ui_tab_control_probe.cpp (a
+    // different LVGL FluidNC tablet UI, MIT-licensed) -- same X/Y/Z
+    // button layout, parameter set, and G91+G38.2+retract+restore
+    // command sequence, adapted to this port's own widgets (_numEntry
+    // for parameter entry rather than a docked keyboard, make_button/
+    // make_label/make_area rather than raw lv_button_create/etc). Field
+    // values are in-memory only (std::string, like _toolValue/
+    // _speedValue) -- persisting them across a reboot is later work,
+    // same as the MDI boxes' own contents.
+    lv_obj_t* _probePanel         = nullptr;
+    lv_obj_t* _probeIndicator     = nullptr;
+    lv_obj_t* _probeResultLabel   = nullptr;
+    lv_obj_t* _probeFeedLabel     = nullptr;
+    lv_obj_t* _probeDistLabel     = nullptr;
+    lv_obj_t* _probeRetractLabel  = nullptr;
+    lv_obj_t* _probeThicknessLabel = nullptr;
+    std::string _probeFeed      = "100";
+    std::string _probeDist      = "25";
+    std::string _probeRetract   = "2";
+    std::string _probeThickness = "0";
+    // Set by executeProbe() right before sending the probe command, so
+    // probe_succeeded() (mpos for every axis) knows which one to show --
+    // same reasoning as FluidTouch's own last_probed_axis.
+    char _lastProbedAxis = '\0';
+    // _probePanel-local bottom of the result box -- onProbeValueClick()
+    // centers _numEntry in the space between here and the panel's own
+    // bottom edge, same reasoning as _spindleButtonsBottomY.
+    int  _probeResultBottomY = 0;
+    void        buildProbe(lv_obj_t* screen);
+    void        showProbePane();
+    void        hideProbePane();
+    void        executeProbe(char axis, char direction);
+    static void onProbeCloseClick(lv_event_t* e);
+    static void onProbeAxisClick(lv_event_t* e);
+    static void onProbeValueClick(lv_event_t* e);
 
     // ---- DRO formatting / units (gui.py's in_inches()/format_dro()/etc.) ----
     bool        in_inches() const;

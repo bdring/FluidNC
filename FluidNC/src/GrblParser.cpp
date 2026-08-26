@@ -175,13 +175,18 @@ void GrblParser::grbl_process_status(const std::string& response) {
 }
 
 void GrblParser::grbl_get_probe_result(const std::string& response) {
-    // Response looks like "[PRB:0.000,0.000,0.000:1]"
+    // Response looks like "[PRB:0.000,0.000,0.000:1]" -- the position is
+    // machine position (Report.cpp's report_probe_parameters() builds it
+    // from steps_to_mpos()), not work position.
     std::string_view rest = response;
     std::string_view part;
     int               field_index = 0;
+    std::string_view pos_field;
     std::string_view status_field;
     while (string_util::split_prefix(rest, part, ':')) {
-        if (field_index == 2) {
+        if (field_index == 1) {
+            pos_field = part;
+        } else if (field_index == 2) {
             status_field = part;
         }
         field_index++;
@@ -193,9 +198,18 @@ void GrblParser::grbl_get_probe_result(const std::string& response) {
         }
         if (_is_probing) {
             _callback.finalize_probing();
-        }
-        if (atoi(status.c_str()) != 1) {
-            _callback.probe_failed(_probe_fail_reason.empty() ? "Probe Failed" : _probe_fail_reason);
+            if (atoi(status.c_str()) == 1) {
+                std::vector<float> mpos;
+                std::string_view   prest = pos_field;
+                std::string_view   pnum;
+                while (string_util::split_prefix(prest, pnum, ',')) {
+                    mpos.push_back((float)atof(std::string(pnum).c_str()));
+                }
+                _callback.probe_succeeded(mpos);
+            } else {
+                _callback.probe_failed(_probe_fail_reason.empty() ? "Probe Failed" : _probe_fail_reason);
+            }
+            _is_probing = false;
         }
     }
 }
@@ -290,6 +304,7 @@ bool GrblParser::handle_message(const std::string& msg) {
     if (string_util::starts_with_ignore_case(msg, "ALARM:") || string_util::starts_with_ignore_case(msg, "Hold:") ||
         string_util::starts_with_ignore_case(msg, "Door:")) {
         if (_is_probing) {
+            _is_probing = false;
             _callback.probe_failed(msg);
             return true;
         }
