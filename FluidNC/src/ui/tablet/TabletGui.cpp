@@ -1829,6 +1829,21 @@ int TabletGui::buildJogBar(lv_obj_t* screen, int y) {
     return y + jog_bar_h;
 }
 
+namespace {
+    // Mirrors Config.h's FeedOverride/SpindleSpeedOverride namespaces
+    // (identical values for both) -- duplicated locally rather than
+    // included, since TabletGui only talks to the rest of FluidNC over
+    // Channel messages (see kNumAxis's own comment for the same
+    // reasoning). Used by applyProvisionalOverride() to guess the new
+    // percentage a realtime override character will produce, the same
+    // way the firmware itself computes it.
+    constexpr int kOvrDefault     = 100;
+    constexpr int kOvrMin         = 10;
+    constexpr int kOvrMax         = 200;
+    constexpr int kOvrCoarseStep  = 10;
+    constexpr int kOvrFineStep    = 1;
+}
+
 lv_obj_t* TabletGui::make_override_button(lv_obj_t* parent, int x, int y, int w, int h, const std::string& text, Cmd cmd) {
     lv_obj_t* label = make_button(text, parent, x, y, w, h, _f20, &TabletGui::onOverrideClick);
     lv_obj_t* btn   = lv_obj_get_parent(label);
@@ -1841,6 +1856,64 @@ void TabletGui::onOverrideClick(lv_event_t* e) {
     lv_obj_t* obj  = lv_event_get_target_obj(e);
     Cmd       cmd  = (Cmd)(uintptr_t)lv_obj_get_user_data(obj);
     self->sendRealtimeChar((char)cmd);
+
+    // See _feedOvrProvisional's declaration -- show a guessed new value
+    // immediately rather than waiting for the next "Ov:"-carrying status
+    // report, which can lag well behind this realtime char.
+    switch (cmd) {
+        case Cmd::FeedOvrCoarsePlus:
+            self->applyProvisionalOverride(true, false, kOvrCoarseStep);
+            break;
+        case Cmd::FeedOvrCoarseMinus:
+            self->applyProvisionalOverride(true, false, -kOvrCoarseStep);
+            break;
+        case Cmd::FeedOvrFinePlus:
+            self->applyProvisionalOverride(true, false, kOvrFineStep);
+            break;
+        case Cmd::FeedOvrFineMinus:
+            self->applyProvisionalOverride(true, false, -kOvrFineStep);
+            break;
+        case Cmd::FeedOvrReset:
+            self->applyProvisionalOverride(true, true, 0);
+            break;
+        case Cmd::SpindleOvrCoarsePlus:
+            self->applyProvisionalOverride(false, false, kOvrCoarseStep);
+            break;
+        case Cmd::SpindleOvrCoarseMinus:
+            self->applyProvisionalOverride(false, false, -kOvrCoarseStep);
+            break;
+        case Cmd::SpindleOvrFinePlus:
+            self->applyProvisionalOverride(false, false, kOvrFineStep);
+            break;
+        case Cmd::SpindleOvrFineMinus:
+            self->applyProvisionalOverride(false, false, -kOvrFineStep);
+            break;
+        case Cmd::SpindleOvrReset:
+            self->applyProvisionalOverride(false, true, 0);
+            break;
+        default:
+            break;
+    }
+}
+
+// See _feedOvrProvisional's declaration. Computes the new guessed
+// percentage (from whatever guess is already pending, or else the last
+// confirmed value), shows it immediately, and styles it (yellow, same
+// as the theme's other "needs attention" uses) to mark it as not yet
+// confirmed -- updateOverrides() restores the normal color the moment a
+// real value arrives.
+void TabletGui::applyProvisionalOverride(bool isFeed, bool isReset, int delta) {
+    int&      provisional = isFeed ? _feedOvrProvisional : _spindleOvrProvisional;
+    int       confirmed   = isFeed ? _feedOvrConfirmed : _spindleOvrConfirmed;
+    lv_obj_t* label       = isFeed ? _feedOvrLabel : _spindleOvrLabel;
+
+    int base = provisional >= 0 ? provisional : confirmed;
+    provisional = isReset ? kOvrDefault : std::clamp(base + delta, kOvrMin, kOvrMax);
+
+    char buf[16];
+    snprintf(buf, sizeof(buf), "%d%%", provisional);
+    lv_label_set_text(label, buf);
+    lv_obj_set_style_text_color(label, _theme.yellow, 0);
 }
 
 void TabletGui::buildOverrides(lv_obj_t* screen, int y, int h) {
@@ -1921,10 +1994,35 @@ void TabletGui::updateOverrides(const GrblState& state) {
     }
 
     if (state.ovr) {
-        snprintf(buf, sizeof(buf), "%d%%", state.ovr->feed);
-        lv_label_set_text(_feedOvrLabel, buf);
-        snprintf(buf, sizeof(buf), "%d%%", state.ovr->spindle);
-        lv_label_set_text(_spindleOvrLabel, buf);
+        // The firmware keeps reporting the pre-change percentage in
+        // "Ov:" until the override actually takes effect on a later
+        // planned segment, which can lag well behind the realtime char
+        // that requested it -- so a guess onOverrideClick() is showing
+        // (see _feedOvrProvisional's declaration) shouldn't be
+        // overwritten by a report that's still just the old value.
+        // `confirmed` isn't touched while a guess is pending (see
+        // applyProvisionalOverride()), so it's still the pre-click
+        // baseline -- as long as this report still matches that
+        // baseline, it's stale; once it reports anything else, the
+        // change has actually landed (whatever the real new value turns
+        // out to be, which should normally match the guess exactly,
+        // since the step sizes/clamp mirror the firmware's own). A
+        // fixed tolerance instead (e.g. "within 1%") can't tell a fine
+        // (1%) step's stale value apart from its already-applied one --
+        // they're only 1% apart to begin with.
+        auto acceptOverride = [&](int real, int& confirmed, int& provisional, lv_obj_t* label) {
+            if (provisional >= 0 && real == confirmed) {
+                return;
+            }
+            confirmed   = real;
+            provisional = -1;
+            char b[16];
+            snprintf(b, sizeof(b), "%d%%", real);
+            lv_label_set_text(label, b);
+            lv_obj_set_style_text_color(label, _theme.fg, 0);
+        };
+        acceptOverride(state.ovr->feed, _feedOvrConfirmed, _feedOvrProvisional, _feedOvrLabel);
+        acceptOverride(state.ovr->spindle, _spindleOvrConfirmed, _spindleOvrProvisional, _spindleOvrLabel);
     }
 }
 

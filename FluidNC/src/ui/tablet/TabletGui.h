@@ -400,9 +400,30 @@ private:
     lv_obj_t*   _spindleValueLabel = nullptr;
     lv_obj_t*   _spindleOvrLabel   = nullptr;
     bool        _overridesShown    = false;
-    void        buildOverrides(lv_obj_t* screen, int y, int h);
-    void        showOverrides(bool show);
-    void        updateOverrides(const GrblState& state);
+    // The realtime override character (sent immediately, see
+    // onOverrideClick()) only nudges the firmware's own override state;
+    // the actual new percentage doesn't come back until the next status
+    // report that happens to include an "Ov:" field, which can lag well
+    // behind the button tap if a long move is in progress. To avoid the
+    // button feeling unresponsive, onOverrideClick() computes what the
+    // new value should be (same step sizes the firmware itself uses) and
+    // shows that immediately, styled to mark it as provisional -- a
+    // guess, not yet confirmed. updateOverrides() clears both the moment
+    // a real "Ov:" report arrives, whatever value it carries.
+    // _feedOvrConfirmed/_spindleOvrConfirmed track the last real value
+    // (starting at the protocol's own default, 100%, before any report
+    // has arrived) so a provisional guess can still be computed even
+    // before the first status report -- and so a second button tap
+    // before the first guess is confirmed increments the guess itself,
+    // not the (now stale) last confirmed value.
+    int  _feedOvrConfirmed      = 100;
+    int  _spindleOvrConfirmed   = 100;
+    int  _feedOvrProvisional    = -1;  // -1: no guess pending, label shows _feedOvrConfirmed
+    int  _spindleOvrProvisional = -1;  // -1: no guess pending, label shows _spindleOvrConfirmed
+    void buildOverrides(lv_obj_t* screen, int y, int h);
+    void showOverrides(bool show);
+    void updateOverrides(const GrblState& state);
+    void applyProvisionalOverride(bool isFeed, bool isReset, int delta);
     lv_obj_t*   make_override_button(lv_obj_t* parent, int x, int y, int w, int h, const std::string& text, Cmd cmd);
     static void onOverrideClick(lv_event_t* e);
 
