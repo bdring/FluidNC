@@ -3502,7 +3502,7 @@ void TabletGui::buildProbe(lv_obj_t* screen) {
     // back out to land its bottom edge exactly on the jog+files area's
     // own bottom edge, rather than overlapping into whatever's next
     // (here, the toolpath/messages area).
-    static constexpr int top_gap        = 6;
+    static constexpr int top_gap          = 6;
     int                  panel_top_margin = _droBottomY + top_gap;
     int                  panel_w          = WIDTH - panel_margin * 2;
     // Matches buildJogBar()'s jog_bar_h (172) + buildFiles()'s
@@ -3518,7 +3518,7 @@ void TabletGui::buildProbe(lv_obj_t* screen) {
     // kExpandTopRowH/_f32/kMessagesBtnSize (the Files/Messages
     // convention) -- see its own comment on why that stripe looked
     // oversized for a pane with this few controls.
-    static constexpr int topRowH     = 40;
+    static constexpr int topRowH      = 40;
     static constexpr int closeBtnSize = 32;
     make_area(_probePanel, 0, 0, panel_w, topRowH, _theme.files_bg);
     lv_obj_t* probeTitle = make_label(_probePanel, 12, (topRowH - 32) / 2, 200, 32, "Probe Wizard", _f28);
@@ -3545,25 +3545,24 @@ void TabletGui::buildProbe(lv_obj_t* screen) {
     // Distance field below (typed via the keypad's own +- key) rather
     // than a separate button. Both single-select -- see
     // updateProbeModeUI(). ----
-    static constexpr int topRowSelH = 48;
-    static constexpr int modeBtnW   = 100;
-    static constexpr int modeGap    = 8;
-    static constexpr int groupGap   = 100;
-    static constexpr int axisBtnW   = 70;
-    static constexpr int axisGap    = 8;
-    int                  topSelY    = contentTop;
-    static const char* const kProbeModeLabels[3] = { "Machine", "Relative", "Absolute" };
+    static constexpr int     topRowSelH          = 48;
+    static constexpr int     modeBtnW            = 100;
+    static constexpr int     modeGap             = 8;
+    static constexpr int     groupGap            = 100;
+    static constexpr int     axisBtnW            = 70;
+    static constexpr int     axisGap             = 8;
+    int                      topSelY             = contentTop;
+    static const char* const kProbeModeLabels[3] = { "G53 mpos", "G91 rel", "G90 abs" };
     for (int i = 0; i < 3; i++) {
-        lv_obj_t* btn = lv_obj_get_parent(
-            make_button(kProbeModeLabels[i], _probePanel, leftX + i * (modeBtnW + modeGap), topSelY, modeBtnW, topRowSelH, _f18,
-                        &TabletGui::onProbeModeClick));
+        lv_obj_t* btn = lv_obj_get_parent(make_button(
+            kProbeModeLabels[i], _probePanel, leftX + i * (modeBtnW + modeGap), topSelY, modeBtnW, topRowSelH, _f18, &TabletGui::onProbeModeClick));
         lv_obj_set_user_data(btn, (void*)(intptr_t)i);
         _probeModeButtons[i] = btn;
     }
     int axisGroupX = leftX + 3 * modeBtnW + 2 * modeGap + groupGap;
     for (int i = 0; i < 3; i++) {
         char      text[2] = { kProbeAxisLetters[i], '\0' };
-        lv_obj_t* btn      = lv_obj_get_parent(make_button(
+        lv_obj_t* btn     = lv_obj_get_parent(make_button(
             text, _probePanel, axisGroupX + i * (axisBtnW + axisGap), topSelY, axisBtnW, topRowSelH, _f24, &TabletGui::onProbeAxisSelectClick));
         lv_obj_set_user_data(btn, (void*)(intptr_t)i);
         _probeAxisButtons[i] = btn;
@@ -3605,30 +3604,29 @@ void TabletGui::buildProbe(lv_obj_t* screen) {
     // interior label, which make_button() returns) so callers that need
     // to gray a field out (Retract, and the whole slow row) can. header
     // may be nullptr to build a value-only field (used for row 2).
-    auto addParamField = [&](const char* header, int col, int rowValueY, int idx, const std::string& initial, lv_obj_t*& valueLabel,
-                              lv_obj_t** headerObjOut) {
-        int x = paramsStartX + col * (colW + colGap);
-        if (header) {
-            lv_obj_t* headerObj = make_label(_probePanel, x, headerY1, colW, headerH, header, _f20);
-            if (headerObjOut) {
-                *headerObjOut = headerObj;
+    auto addParamField =
+        [&](const char* header, int col, int rowValueY, int idx, const std::string& initial, lv_obj_t*& valueLabel, lv_obj_t** headerObjOut) {
+            int x = paramsStartX + col * (colW + colGap);
+            if (header) {
+                lv_obj_t* headerObj = make_label(_probePanel, x, headerY1, colW, headerH, header, _f20);
+                if (headerObjOut) {
+                    *headerObjOut = headerObj;
+                }
             }
-        }
-        lv_obj_t* btn = lv_obj_get_parent(valueLabel = make_button(initial, _probePanel, x, rowValueY, colW, valueH, _f24,
-                                                                    &TabletGui::onProbeValueClick));
-        lv_obj_set_user_data(btn, (void*)(intptr_t)idx);
-        return btn;
-    };
+            lv_obj_t* btn = lv_obj_get_parent(
+                valueLabel = make_button(initial, _probePanel, x, rowValueY, colW, valueH, _f24, &TabletGui::onProbeValueClick));
+            lv_obj_set_user_data(btn, (void*)(intptr_t)idx);
+            return btn;
+        };
 
     make_label(_probePanel, leftX, valueY1, labelColW, valueH, "Fast", _f20);
     addParamField("Rate", 0, valueY1, 0, _probeFeed, _probeFeedLabel, nullptr);
     addParamField("Distance", 1, valueY1, 1, _probeDist, _probeDistLabel, &_probeDistWordLabel);
     addParamField("Retract", 2, valueY1, 2, _probeRetract, _probeRetractLabel, nullptr);
-    _probeThicknessRow[1] =
-        addParamField("Thickness", 3, valueY1, 3, _probeThickness, _probeThicknessLabel, &_probeThicknessRow[0]);
+    _probeThicknessRow[1] = addParamField("Thickness", 3, valueY1, 3, _probeThickness, _probeThicknessLabel, &_probeThicknessRow[0]);
 
-    _probeSlowToggleBtn = lv_obj_get_parent(
-        make_button("Slow", _probePanel, leftX, valueY2, labelColW, valueH, _f20, &TabletGui::onProbeSlowToggleClick));
+    _probeSlowToggleBtn =
+        lv_obj_get_parent(make_button("Slow", _probePanel, leftX, valueY2, labelColW, valueH, _f20, &TabletGui::onProbeSlowToggleClick));
     _probeSlowValueBtns[0] = addParamField(nullptr, 0, valueY2, 4, _probeFeed2, _probeFeed2Label, nullptr);
     _probeSlowValueBtns[1] = addParamField(nullptr, 1, valueY2, 5, _probeDist2, _probeDist2Label, nullptr);
     _probeSlowValueBtns[2] = addParamField(nullptr, 2, valueY2, 6, _probeRetract2, _probeRetract2Label, nullptr);
@@ -3641,16 +3639,16 @@ void TabletGui::buildProbe(lv_obj_t* screen) {
     // buildProbeCommands() so it can never drift from what actually gets
     // sent. The preview is always visible, independent of the probe
     // result below -- see the design discussion this followed from. ----
-    int                   previewY  = sectionBottom + 12;
+    int previewY = sectionBottom + 12;
     // Tall enough for the worst case: G91/G90, two G38.2 probe moves,
     // two retracts, and the restore-mode line, all at once when the slow
     // phase is enabled -- see buildProbeCommands().
-    static constexpr int previewH  = 130;
-    static constexpr int sendBtnW  = 140;
-    static constexpr int sendGap   = 16;
-    int                   previewW  = panel_w - 2 * leftX - sendGap - sendBtnW;
-    lv_obj_t* previewBox = make_area(_probePanel, leftX, previewY, previewW, previewH, _theme.highlight_bg);
-    _probePreviewLabel   = lv_label_create(previewBox);
+    static constexpr int previewH   = 130;
+    static constexpr int sendBtnW   = 140;
+    static constexpr int sendGap    = 16;
+    int                  previewW   = panel_w - 2 * leftX - sendGap - sendBtnW;
+    lv_obj_t*            previewBox = make_area(_probePanel, leftX, previewY, previewW, previewH, _theme.highlight_bg);
+    _probePreviewLabel              = lv_label_create(previewBox);
     lv_label_set_long_mode(_probePreviewLabel, LV_LABEL_LONG_WRAP);
     lv_obj_set_pos(_probePreviewLabel, 8, 4);
     lv_obj_set_size(_probePreviewLabel, previewW - 16, previewH - 8);
@@ -3660,27 +3658,21 @@ void TabletGui::buildProbe(lv_obj_t* screen) {
     // Sized on their own (not previewH, now tall enough for several
     // lines of preview text) and vertically centered as a pair alongside
     // it instead. Save sits below Play, sharing its width.
-    static constexpr int sendBtnH  = 56;
-    static constexpr int saveBtnH  = 56;
+    static constexpr int sendBtnH    = 56;
+    static constexpr int saveBtnH    = 56;
     static constexpr int sendSaveGap = 8;
-    int                  btnColY   = previewY + (previewH - (sendBtnH + sendSaveGap + saveBtnH)) / 2;
-    _probeSendBtn                 = lv_obj_get_parent(make_button(LV_SYMBOL_PLAY,
-                                                                   _probePanel,
-                                                                   leftX + previewW + sendGap,
-                                                                   btnColY,
-                                                                   sendBtnW,
-                                                                   sendBtnH,
-                                                                   _f28,
-                                                                   &TabletGui::onProbeSendClick));
+    int                  btnColY     = previewY + (previewH - (sendBtnH + sendSaveGap + saveBtnH)) / 2;
+    _probeSendBtn                    = lv_obj_get_parent(make_button(
+        LV_SYMBOL_PLAY, _probePanel, leftX + previewW + sendGap, btnColY, sendBtnW, sendBtnH, _f28, &TabletGui::onProbeSendClick));
     // Save is a stub for now -- see onProbeSaveClick()/showProbeSaveDialog().
-    _probeSaveBtn                 = lv_obj_get_parent(make_button(LV_SYMBOL_SAVE,
-                                                                   _probePanel,
-                                                                   leftX + previewW + sendGap,
-                                                                   btnColY + sendBtnH + sendSaveGap,
-                                                                   sendBtnW,
-                                                                   saveBtnH,
-                                                                   _f28,
-                                                                   &TabletGui::onProbeSaveClick));
+    _probeSaveBtn = lv_obj_get_parent(make_button(LV_SYMBOL_SAVE,
+                                                  _probePanel,
+                                                  leftX + previewW + sendGap,
+                                                  btnColY + sendBtnH + sendSaveGap,
+                                                  sendBtnW,
+                                                  saveBtnH,
+                                                  _f28,
+                                                  &TabletGui::onProbeSaveClick));
 
     // ---- Result readout, below the preview. Independent state of its
     // own -- see the design discussion this followed from -- only
