@@ -723,7 +723,7 @@ private:
     static void onWizardFieldClick(lv_event_t* e);
     static void onMdiKeyboardChanged(lv_event_t* e);
     // Quick-insert button beside _mdiKeyboard, shown only in NUMBER mode
-    // -- GCode mode (mdiKeyboardMap) already has "#" (and "["/"]"/"_",
+    // -- GCode mode (mdiKeyboardMap) already has "#" and "<" (and "["/"]"/"_",
     // for later expression support) in its own map, but LVGL's built-in
     // NUMBER mode (default_kb_map_num in lv_keyboard.c) has neither, nor
     // any way to type "<" for a named parameter's #<_name> form. Starts

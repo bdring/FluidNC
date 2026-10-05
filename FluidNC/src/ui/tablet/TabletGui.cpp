@@ -2642,7 +2642,7 @@ namespace {
     // case doesn't matter in GCode and there's nothing else worth
     // switching to.
     const char* const mdiKeyboardMap[] = {
-        ".", "-", "+", "(", ")", "[", "]", "#", "=", "_", ">", "\n",
+        ".", "-", "+", "(", ")", "[", "]", "#", "=", "_", "<", ">", "\n",
         "1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "\n",
         "Q", "W", "E", "R", "T", "Y", "U", "I", "O", "P", "\n",
         "A", "S", "D", "F", "G", "H", "J", "K", "L", "\n",
@@ -2654,14 +2654,13 @@ namespace {
     // lv_keyboard_update_ctrl_map() unconditionally memcpy()s btn_cnt
     // entries out of whatever's stored for the mode, so a null map
     // crashes on the very first mode switch/refresh. One entry per
-    // real button above (11+10+10+9+8+3 = 51; "\n" separators and the
+    // real button above (12+10+10+9+8+3 = 52; "\n" separators and the
     // final "" terminator don't count), all equal width. "%" dropped --
     // GCode only uses it as a file start/end delimiter, meaningless for
-    // a single MDI line. "_" and ">" added (named parameters, e.g.
-    // #<_motion_mode> -- the "<" itself comes from _mdiParamBtn, see its
-    // declaration, but nothing else can close the bracket).
-    const lv_buttonmatrix_ctrl_t mdiKeyboardCtrlMap[51] = {
-        LV_BUTTONMATRIX_CTRL_WIDTH_1, LV_BUTTONMATRIX_CTRL_WIDTH_1, LV_BUTTONMATRIX_CTRL_WIDTH_1, LV_BUTTONMATRIX_CTRL_WIDTH_1, LV_BUTTONMATRIX_CTRL_WIDTH_1, LV_BUTTONMATRIX_CTRL_WIDTH_1, LV_BUTTONMATRIX_CTRL_WIDTH_1, LV_BUTTONMATRIX_CTRL_WIDTH_1, LV_BUTTONMATRIX_CTRL_WIDTH_1, LV_BUTTONMATRIX_CTRL_WIDTH_1, LV_BUTTONMATRIX_CTRL_WIDTH_1,  // .-+()[]#=_>
+    // a single MDI line. "_", "<" and ">" added (named parameters, e.g.
+    // #<_motion_mode>).
+    const lv_buttonmatrix_ctrl_t mdiKeyboardCtrlMap[52] = {
+        LV_BUTTONMATRIX_CTRL_WIDTH_1, LV_BUTTONMATRIX_CTRL_WIDTH_1, LV_BUTTONMATRIX_CTRL_WIDTH_1, LV_BUTTONMATRIX_CTRL_WIDTH_1, LV_BUTTONMATRIX_CTRL_WIDTH_1, LV_BUTTONMATRIX_CTRL_WIDTH_1, LV_BUTTONMATRIX_CTRL_WIDTH_1, LV_BUTTONMATRIX_CTRL_WIDTH_1, LV_BUTTONMATRIX_CTRL_WIDTH_1, LV_BUTTONMATRIX_CTRL_WIDTH_1, LV_BUTTONMATRIX_CTRL_WIDTH_1, LV_BUTTONMATRIX_CTRL_WIDTH_1,  // .-+()[]#=_<>
         LV_BUTTONMATRIX_CTRL_WIDTH_1, LV_BUTTONMATRIX_CTRL_WIDTH_1, LV_BUTTONMATRIX_CTRL_WIDTH_1, LV_BUTTONMATRIX_CTRL_WIDTH_1, LV_BUTTONMATRIX_CTRL_WIDTH_1, LV_BUTTONMATRIX_CTRL_WIDTH_1, LV_BUTTONMATRIX_CTRL_WIDTH_1, LV_BUTTONMATRIX_CTRL_WIDTH_1, LV_BUTTONMATRIX_CTRL_WIDTH_1, LV_BUTTONMATRIX_CTRL_WIDTH_1,  // 1234567890
         LV_BUTTONMATRIX_CTRL_WIDTH_1, LV_BUTTONMATRIX_CTRL_WIDTH_1, LV_BUTTONMATRIX_CTRL_WIDTH_1, LV_BUTTONMATRIX_CTRL_WIDTH_1, LV_BUTTONMATRIX_CTRL_WIDTH_1, LV_BUTTONMATRIX_CTRL_WIDTH_1, LV_BUTTONMATRIX_CTRL_WIDTH_1, LV_BUTTONMATRIX_CTRL_WIDTH_1, LV_BUTTONMATRIX_CTRL_WIDTH_1, LV_BUTTONMATRIX_CTRL_WIDTH_1,  // QWERTYUIOP
         LV_BUTTONMATRIX_CTRL_WIDTH_1, LV_BUTTONMATRIX_CTRL_WIDTH_1, LV_BUTTONMATRIX_CTRL_WIDTH_1, LV_BUTTONMATRIX_CTRL_WIDTH_1, LV_BUTTONMATRIX_CTRL_WIDTH_1, LV_BUTTONMATRIX_CTRL_WIDTH_1, LV_BUTTONMATRIX_CTRL_WIDTH_1, LV_BUTTONMATRIX_CTRL_WIDTH_1, LV_BUTTONMATRIX_CTRL_WIDTH_1,  // ASDFGHJKL
