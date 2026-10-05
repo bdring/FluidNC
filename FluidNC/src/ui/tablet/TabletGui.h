@@ -651,23 +651,23 @@ private:
     // switches back to GCode mode, the keyboard icon just switches back
     // without adding anything.
     // Indices 0-3 are the "Target" row (X Y Z A); 4 is the "Feedrate" row
-    // (F, alone); 5-8 are the "Center" row (I J K R); 9-12 are the "Misc"
-    // row (P S L T) whose label text changes to match whichever one of
+    // (F, alone); 5-8 are the "Center" row (I J K R); 9-11 are the "Misc"
+    // row (P S T) whose label text changes to match whichever one of
     // those is actually active (they're never combined -- see
-    // updateWizardFields()); 13 is a second, dedicated P button for the
+    // updateWizardFields()); 12 is a second, dedicated P button for the
     // "Turns" row (G2/G3's helical-arc repeat count) -- kept separate
     // from index 9's Misc-row P (G4's dwell time, G38.n's probe offset,
     // G10 L2/L20's WCS number) since those meanings never overlap with
     // Turns but do need to be shown in a different row/position from it,
     // and two rows can't both claim the same button. Both insert the same
     // literal "P" text either way -- see buildMdi()'s addFieldRow() calls.
-    static constexpr const char* kWizardFieldLetters[14] = { "X", "Y", "Z", "A", "F", "I", "J", "K", "R",
-                                                               "P", "S", "L", "T", "P" };
-    std::array<lv_obj_t*, 14> _wizardFieldBtns {};
+    static constexpr const char* kWizardFieldLetters[13] = { "X", "Y", "Z", "A", "F", "I", "J", "K", "R",
+                                                               "P", "S", "T", "P" };
+    std::array<lv_obj_t*, 13> _wizardFieldBtns {};
     // Each row's first index/button count into kWizardFieldLetters/
     // _wizardFieldBtns, in the same order as _wizardRowLabels.
-    static constexpr int kWizardRowFirstIdx[5] = { 0, 4, 5, 13, 9 };
-    static constexpr int kWizardRowCount[5]    = { 4, 1, 4, 1, 4 };
+    static constexpr int kWizardRowFirstIdx[5] = { 0, 4, 5, 12, 9 };
+    static constexpr int kWizardRowCount[5]    = { 4, 1, 4, 1, 3 };
     // Display order the repack loop in updateWizardFields() stacks active
     // rows in -- Center (I J K R) before Feedrate (F) rather than row-
     // index order, so G2/G3 (the only command activating both) shows F
@@ -684,9 +684,9 @@ private:
     static constexpr int kWizardFieldH   = 44;
     static constexpr int kWizardFieldGap = 6;
     // Shared with buildMdi()'s addFieldRow() (boxX/fieldLabelW there match
-    // these) -- the Misc row (index 4, P/S/L/T) only ever shows one letter
+    // these) -- the Misc row (index 4, P/S/T) only ever shows one letter
     // at a time (see updateWizardFields()'s miscLabel comment), but
-    // addFieldRow() still lays all four out at their own fixed column, so
+    // addFieldRow() still lays all three out at their own fixed column, so
     // whichever one is active would land wherever its own column happens
     // to be (e.g. S, index 10, sits in column 1) instead of column 0 next
     // to the row's label. updateWizardFields() uses this to slide the
