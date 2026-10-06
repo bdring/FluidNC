@@ -270,4 +270,40 @@ namespace {
         EXPECT_EQ(cb.lines[1].motion, "G1");
     }
 
+    // The tablet's Probe Wizard saves #<_incremental> before a sequence that
+    // switches to G91, then restores the mode with G[90+#<saved>]. The move
+    // after the sequence must see whichever mode was in effect before it.
+    TEST(Toolpath, IncrementalSaveRestoreViaExpressionGWord) {
+        for (bool startIncremental : { false, true }) {
+            RecordingCallback cb;
+            Toolpath          tp(cb);
+            tp.loadFromLines({ "G0 X10 Y0",
+                               startIncremental ? "G91" : "G90",
+                               "#<saved_incremental>=#<_incremental>",
+                               "G91 G0 X-2",
+                               "G[90+#<saved_incremental>]",
+                               "G0 X20" });
+
+            ASSERT_EQ(cb.lines.size(), 3u);
+            EXPECT_NEAR(cb.lines[2].start.x, 8, kEps);
+            // G90 restored: absolute X20. G91 restored: 8 + 20.
+            EXPECT_NEAR(cb.lines[2].end.x, startIncremental ? 28 : 20, kEps) << "startIncremental=" << startIncremental;
+        }
+    }
+
+    TEST(Toolpath, ModalSystemParams) {
+        RecordingCallback cb;
+        Toolpath          tp(cb);
+        tp.loadFromLines({ "G1 X#<_absolute> Y#<_metric>",
+                           "G91 G20",
+                           "G1 X#<_incremental> Y#<_imperial>" });
+
+        ASSERT_EQ(cb.lines.size(), 2u);
+        EXPECT_NEAR(cb.lines[0].end.x, 1, kEps);
+        EXPECT_NEAR(cb.lines[0].end.y, 1, kEps);
+        // Relative inch move of X1 Y1 from (1,1) mm
+        EXPECT_NEAR(cb.lines[1].end.x, 1 + 25.4, kEps);
+        EXPECT_NEAR(cb.lines[1].end.y, 1 + 25.4, kEps);
+    }
+
 }  // namespace

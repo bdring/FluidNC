@@ -412,6 +412,18 @@ double ToolpathParamEngine::getSystemParam(const std::string& upperName) const {
     if (upperName == "_Z") {
         return _position.z;
     }
+    if (upperName == "_INCREMENTAL") {
+        return _incremental ? 1.0 : 0.0;
+    }
+    if (upperName == "_ABSOLUTE") {
+        return _incremental ? 0.0 : 1.0;
+    }
+    if (upperName == "_IMPERIAL") {
+        return _imperial ? 1.0 : 0.0;
+    }
+    if (upperName == "_METRIC") {
+        return _imperial ? 0.0 : 1.0;
+    }
     return NAN;
 }
 
@@ -664,6 +676,11 @@ void ToolpathParamEngine::performAssignments() {
 
 void ToolpathParamEngine::setCurrentPosition(double x, double y, double z, double g92x, double g92y, double g92z) {
     _position = { x, y, z, g92x, g92y, g92z };
+}
+
+void ToolpathParamEngine::setCurrentModes(bool incremental, bool imperial) {
+    _incremental = incremental;
+    _imperial    = imperial;
 }
 
 void ToolpathParamEngine::pushJobScope() {

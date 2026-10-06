@@ -68,6 +68,12 @@ public:
     // header comment for why G92 is the only offset this preview models.
     void setCurrentPosition(double x, double y, double z, double g92x, double g92y, double g92z);
 
+    // Toolpath calls this whenever its modal state changes, so
+    // #<_incremental>/#<_absolute> and #<_metric>/#<_imperial> reflect the
+    // simulated G90/G91 and G20/G21 -- e.g. for a probe sequence that saves
+    // #<_incremental> and restores the mode with G[90+#<saved>].
+    void setCurrentModes(bool incremental, bool imperial);
+
     // A fresh, empty local-named-parameter scope, pushed/popped around a
     // $sd/run=/$localfs/run= call (see subfile.js's PUSH_JOB_SCOPE/
     // POP_JOB_SCOPE) so two files can both use e.g. #<row> as a private
@@ -106,4 +112,6 @@ private:
         double x = 0, y = 0, z = 0, g92x = 0, g92y = 0, g92z = 0;
     };
     Position _position;
+    bool     _incremental = false;  // G21/G90 defaults, matching ToolpathModal
+    bool     _imperial    = false;
 };

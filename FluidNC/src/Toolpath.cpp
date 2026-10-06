@@ -298,6 +298,8 @@ void Toolpath::setPosition(const ToolpathPoint& p) {
 void Toolpath::setModal(std::string ToolpathModal::* field, const std::string& value) {
     if (_modal.*field != value) {
         _modal.*field = value;
+        // Publish for #<_incremental>/#<_imperial> etc.
+        _params.setCurrentModes(_modal.distance == "G91", _modal.units == "G20");
     }
 }
 
