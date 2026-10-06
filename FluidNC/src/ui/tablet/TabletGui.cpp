@@ -3637,10 +3637,10 @@ void TabletGui::buildProbe(lv_obj_t* screen) {
     // sent. The preview is always visible, independent of the probe
     // result below -- see the design discussion this followed from. ----
     int previewY = sectionBottom + 12;
-    // Tall enough for the worst case: G91/G90, two G38.2 probe moves,
-    // two retracts, and the restore-mode line, all at once when the slow
-    // phase is enabled -- see buildProbeCommands().
-    static constexpr int previewH   = 130;
+    // Tall enough for the worst case: the #<_incremental> save line, two
+    // G38.2 probe moves, two retracts, and the restore-mode line, all at
+    // once when the slow phase is enabled -- see buildProbeCommands().
+    static constexpr int previewH   = 150;
     static constexpr int sendBtnW   = 140;
     static constexpr int sendGap    = 16;
     int                  previewW   = panel_w - 2 * leftX - sendGap - sendBtnW;
@@ -3727,9 +3727,6 @@ void TabletGui::showProbePane() {
     lv_obj_remove_flag(_probePanel, LV_OBJ_FLAG_HIDDEN);
     lv_obj_move_foreground(_overlay);
     lv_obj_move_foreground(_probePanel);
-    // The restore-mode line in the preview depends on the machine's
-    // live G90/G91 state, which could have changed while this pane was
-    // closed.
     updateProbePreview();
 }
 
@@ -3940,8 +3937,12 @@ std::vector<std::string> TabletGui::buildProbeCommands() const {
     // graying of that field).
     appendProbeMove(dist, feed, twoPhase ? 0.0f : atof(_probeThickness.c_str()), initialModePrefix);
 
+    // Retract is passed signed, not as the magnitude in `retract` above --
+    // outside Relative mode its sign is the only thing that says which way
+    // to back off (see appendRetract()).
+    float fastRetract = atof(_probeRetract.c_str());
     if (twoPhase) {
-        bool needsRestore = appendRetract(dist, retract, /*moreMotionFollows=*/true);
+        bool needsRestore = appendRetract(dist, fastRetract, /*moreMotionFollows=*/true);
         float feed2 = atof(_probeFeed2.c_str());
         float dist2 = atof(_probeDist2.c_str());
         // Same "zero is only invalid in Relative mode" reasoning as dist
@@ -3957,17 +3958,19 @@ std::vector<std::string> TabletGui::buildProbeCommands() const {
             appendRetract(dist2, atof(_probeRetract2.c_str()), /*moreMotionFollows=*/false);
         }
     } else {
-        appendRetract(dist, retract, /*moreMotionFollows=*/false);
+        appendRetract(dist, fastRetract, /*moreMotionFollows=*/false);
     }
 
     if (_probeCoordMode != ProbeCoordMode::Machine || usedG91Bracket) {
-        // Whatever distance mode (G90/G91) was actually active before
-        // this -- read back from _distance_mode's own displayed text
-        // (same idiom as in_inches() reading _units) rather than keeping
-        // a separate modal-state member. Machine mode's own G53 lines
-        // are non-modal and don't need this, unless a retract's G91
-        // bracket above left the modal state changed.
-        cmds.push_back(lv_label_get_text(lv_obj_get_child(_distance_mode, 0)));
+        // The sequence changes the distance mode, so restore whichever of
+        // G90/G91 was active when it started. The controller itself saves
+        // #<_incremental> as the first line, rather than this pane baking
+        // in the mode it last saw -- so the same text is correct whether
+        // it's sent now or saved to a file and run later. Machine mode's
+        // own G53 lines are non-modal and don't need this, unless a
+        // retract's G91 bracket above changed the modal state.
+        cmds.insert(cmds.begin(), "#<saved_incremental>=#<_incremental>");
+        cmds.push_back("G[90+#<saved_incremental>]");
     }
     return cmds;
 }
