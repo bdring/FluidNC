@@ -66,9 +66,11 @@ does that instead. To add a seed file, drop it under the right
 directory and add its relative path to that directory's
 `manifest.json`.
 
-Staged files are session-only (MEMFS, wiped on reload) regardless of
-where the initial content came from, so this doesn't add any new
-persistence -- it's just where the *starting* content lives.
+Seed files fill in only what is missing: the demo persists
+native_localfs, native_sd and native_nvs in the browser's IndexedDB, so a
+file the user has edited or uploaded overrides the seed copy, while a
+seed file added in a later deploy still appears. The demo page's "Reset
+files and settings" button discards the saved copies.
 
 ## 4. Deploy to Netlify
 

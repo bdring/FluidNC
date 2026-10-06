@@ -57,7 +57,11 @@ link_flags = [
     "-sALLOW_MEMORY_GROWTH=1",
     "-sMODULARIZE=1",
     "-sEXPORT_NAME=FluidNCModule",
-    "-sEXPORTED_RUNTIME_METHODS=ccall,cwrap",
+    # FS + -lidbfs.js: demo/index.html mounts IDBFS (IndexedDB-backed) on
+    # native_localfs/native_sd/native_nvs so files and NVS settings persist
+    # across page reloads -- see restorePersistentFs() in demo/index.html.
+    "-sEXPORTED_RUNTIME_METHODS=ccall,cwrap,FS",
+    "-lidbfs.js",
     "-sEXIT_RUNTIME=0",
     # LVGL/SDL (lcd_display_driver.cpp) runs on a FreeRTOS-emulated task,
     # i.e. a real pthread, not the main browser thread -- SDL_CreateWindow
