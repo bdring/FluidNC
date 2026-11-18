@@ -27,6 +27,7 @@
 #include "RealtimeCmd.h"
 #include "ToolpathDisplayer.h"
 #include "ToolpathProgram.h"
+#include "ProbeCommands.h"
 
 #include <lvgl.h>
 
@@ -778,108 +779,106 @@ private:
     static void onMdiSysParamGroupChanged(lv_event_t* e);
     static void onMdiSysParamAxisChanged(lv_event_t* e);
 
-    // ---- Probe pane (X-/X+/Y-/Y+/Z- buttons, Feed/Max Distance/Retract/
-    // Probe Thickness parameters, and a result readout -- opened via the
-    // dropdown menu's "Probe" item, same shape/size as the MDI pane, i.e.
-    // sitting between the DRO bar and the messages pane rather than
-    // covering the whole screen like Files/Messages/Spindle). Loosely
-    // modeled on jeyeager65/FluidTouch's ui_tab_control_probe.cpp (a
-    // different LVGL FluidNC tablet UI, MIT-licensed) -- same X/Y/Z
-    // button layout, parameter set, and G91+G38.2+retract+restore
-    // command sequence, adapted to this port's own widgets (_numEntry
-    // for parameter entry rather than a docked keyboard, make_button/
-    // make_label/make_area rather than raw lv_button_create/etc). Field
-    // values are in-memory only (std::string, like _toolValue/
-    // _speedValue) -- persisting them across a reboot is later work,
-    // same as the MDI boxes' own contents.
+    // ---- Probe pane (Edge/Bore operations, Feed/Distance/Retract/
+    // Thickness parameters, a live G-code preview, Save/Load, and a result
+    // readout -- opened via the dropdown menu's "Probe" item, same
+    // shape/size as the MDI pane, i.e. sitting between the DRO bar and the
+    // messages pane rather than covering the whole screen like
+    // Files/Messages/Spindle). Originally modeled on jeyeager65/FluidTouch's
+    // ui_tab_control_probe.cpp (a different LVGL FluidNC tablet UI,
+    // MIT-licensed); now kept in step with ESP3D-WEBUI's probewiz.js. The
+    // settings and the G-code they generate live in ProbeCommands.h, free
+    // of LVGL; this class is just their UI.
+    ProbeSettings _probe;
+
     lv_obj_t* _probePanel         = nullptr;
     lv_obj_t* _probeIndicator     = nullptr;
     lv_obj_t* _probeResultLabel   = nullptr;
-    lv_obj_t* _probeFeedLabel     = nullptr;
-    lv_obj_t* _probeDistLabel     = nullptr;
-    lv_obj_t* _probeRetractLabel  = nullptr;
-    lv_obj_t* _probeThicknessLabel = nullptr;
-    std::string _probeFeed      = "100";
-    std::string _probeDist      = "25";
-    std::string _probeRetract   = "2";
-    std::string _probeThickness = "0";
-    // Set by executeProbe() right before sending the probe command, so
-    // probe_succeeded() (mpos for every axis) knows which one to show --
-    // same reasoning as FluidTouch's own last_probed_axis.
-    char _lastProbedAxis = '\0';
     // _probePanel-local bottom of the result box -- onProbeValueClick()
     // centers _numEntry in the space between here and the panel's own
     // bottom edge, same reasoning as _spindleButtonsBottomY.
     int  _probeResultBottomY = 0;
 
-    // Coordinate mode the probe move is expressed in -- Relative (G91
-    // delta, today's original behavior), Absolute (G90 target in the
-    // current work coordinate system), or Machine (G53 target). Changes
-    // how _probeDist is interpreted -- see buildProbeCommands(). The
-    // axis picker itself (X/Y/Z, no direction buttons) is the same in
-    // all three modes: direction is just the sign of _probeDist, typed
-    // via the numeric keypad's own +- key, not a separate button.
-    // Order matches the on-screen button order (Machine, Relative,
-    // Absolute) -- button index is cast straight to this enum in
-    // onProbeModeClick(), so the two must stay in sync.
-    enum class ProbeCoordMode { Machine, Relative, Absolute };
-    ProbeCoordMode _probeCoordMode = ProbeCoordMode::Relative;
-    // Selected axis -- set by tapping an axis button (which no longer
-    // probes immediately; see onProbeAxisSelectClick()), read by
-    // updateProbePreview()/executeProbe().
-    char      _probeSelAxis        = 'X';
-    lv_obj_t* _probeModeButtons[3] = {};  // Machine, Relative, Absolute
-    lv_obj_t* _probeAxisButtons[3] = {};  // X, Y, Z
-    lv_obj_t* _probeDistWordLabel  = nullptr;  // column header, relabeled "Distance"/"Target" by updateProbeModeUI()
-    // [0]=descriptive label, [1]=value button -- both grayed out (but the
-    // stored _probeThickness value left untouched) when the slow phase
-    // is enabled, since the fast pass's own P<thickness> gets forced to
-    // 0 then -- see buildProbeCommands()'s own comment on why.
-    lv_obj_t* _probeThicknessRow[2] = {};
-    lv_obj_t* _probePreviewLabel    = nullptr;  // live G-code preview -- see updateProbePreview()
-    lv_obj_t* _probeSendBtn         = nullptr;  // grayed out by updateProbePreview() whenever the preview shows an error
-    lv_obj_t* _probeSaveBtn         = nullptr;  // stub -- see onProbeSaveClick()
-    lv_obj_t* _probeSaveDialog      = nullptr;  // "Later..." placeholder, hidden until Save is tapped
+    // Value buttons' labels, [0]=fast row, [1]=slow row; columns are
+    // Rate, Distance (Search in Bore), Retract, Thickness (Tip Dia in Bore,
+    // fast row only). onProbeValueClick()'s index is row * 4 + column.
+    lv_obj_t* _probeValueLabels[2][4] = {};
+    lv_obj_t* _probeValueBtns[2][4]   = {};  // clickable containers, for graying
+    std::string* probeValueField(int row, int col);
 
-    // Second, slower probe phase (touch, retract, re-approach slowly for
-    // higher accuracy) -- shares the coordinate mode/axis row above.
-    // Only meaningful in Relative mode: like the single-phase Retract
-    // field, the retract between the fast and slow passes needs a
-    // direction, which Absolute/Machine's target can't supply without
-    // knowing the current position (see buildProbeCommands()). Off by
-    // default; toggled by tapping the "Slow" label itself, which acts as
-    // a button the same way the mode/axis buttons do (see
-    // onProbeSlowToggleClick()).
-    bool        _probeSecondPhaseEnabled = false;
-    std::string _probeFeed2              = "50";
-    std::string _probeDist2              = "5";
-    std::string _probeRetract2           = "2";
-    std::string _probeThickness2         = "0";
-    lv_obj_t* _probeFeed2Label       = nullptr;
-    lv_obj_t* _probeDist2Label       = nullptr;
-    lv_obj_t* _probeRetract2Label    = nullptr;
-    lv_obj_t* _probeThickness2Label  = nullptr;
-    lv_obj_t* _probeSlowToggleBtn    = nullptr;
-    // Row 2 has no header labels of its own (see buildProbe()) -- only
-    // the value buttons' clickable containers need tracking, for
-    // updateProbeModeUI()'s graying.
-    lv_obj_t* _probeSlowValueBtns[4] = {};
+    lv_obj_t* _probeOpButtons[2]       = {};  // Edge, Bore -- in the title strip
+    lv_obj_t* _probeModeButtons[3]     = {};  // Machine, Relative, Absolute (Edge)
+    lv_obj_t* _probeAxisButtons[3]     = {};  // X, Y, Z (Edge)
+    lv_obj_t* _probeBoreAxisButtons[3] = {};  // X, Y, XY (Bore)
+    lv_obj_t* _probeZeroBtn            = nullptr;  // Zero WCS toggle (Bore)
+    lv_obj_t* _probeDistWordLabel      = nullptr;  // column header: Distance/Target/Search
+    lv_obj_t* _probeThicknessWordLabel = nullptr;  // column header: Thickness/Tip Dia
+    lv_obj_t* _probePreviewLabel       = nullptr;  // live G-code preview -- see updateProbePreview()
+    lv_obj_t* _probeSendBtn            = nullptr;  // grayed out whenever the preview shows an error
+    lv_obj_t* _probeSaveBtn            = nullptr;  // likewise
+    lv_obj_t* _probeLoadBtn            = nullptr;
+    lv_obj_t* _probeFileMsg            = nullptr;  // "Saved/Loaded <file>", cleared by any change
+    lv_obj_t* _probeSlowToggleBtn      = nullptr;
+
+    // Probe reports still expected from the last Send, one per G38.2.
+    // GrblParser's probing flag is a bool that each report clears, so
+    // handleLine() re-arms it while this is nonzero -- otherwise only the
+    // first of several reports (slow re-probe, Bore's walls) would be seen.
+    size_t                       _probePending = 0;
+    char                         _lastProbedAxis = '\0';  // Edge
+    // Bore: the wall each G38.2 probes, in order (e.g. "X-"), and the
+    // latest machine position reported for each wall
+    std::vector<std::string>     _probeTouchTags;
+    std::map<std::string, float> _probeTouches;
 
     void        buildProbe(lv_obj_t* screen);
     void        showProbePane();
     void        hideProbePane();
     void        executeProbe();
-    std::vector<std::string> buildProbeCommands() const;
     void        updateProbeModeUI();
-    void        updateProbePreview();
+    void        updateProbePreview();  // also the "settings changed" hook
+    void        setProbeFileMsg(const std::string& text);
+    void        boreProbeResult(const std::vector<float>& mpos);
     static void onProbeCloseClick(lv_event_t* e);
+    static void onProbeOpClick(lv_event_t* e);
     static void onProbeModeClick(lv_event_t* e);
     static void onProbeAxisSelectClick(lv_event_t* e);
+    static void onProbeBoreAxisClick(lv_event_t* e);
+    static void onProbeZeroClick(lv_event_t* e);
     static void onProbeSlowToggleClick(lv_event_t* e);
     static void onProbeSendClick(lv_event_t* e);
-    static void onProbeSaveClick(lv_event_t* e);
-    static void onProbeSaveDialogCloseClick(lv_event_t* e);
     static void onProbeValueClick(lv_event_t* e);
+
+    // ---- Probe Save/Load -- probe files are runnable G-code in
+    // /localfs/probe or /sd/probe, starting with the "(probewiz ...)"
+    // settings comment (see ProbeCommands.h), the same format the WebUI
+    // writes. Unlike everything else here, which goes through the channel
+    // as $-commands, these use the filesystem directly: FluidNC has no
+    // $-command for writing a file or making a directory, and this code
+    // runs inside the firmware anyway.
+    lv_obj_t*   _probeSavePanel    = nullptr;
+    lv_obj_t*   _probeSaveText     = nullptr;  // the Filename textarea
+    lv_obj_t*   _probeSaveKeyboard = nullptr;
+    lv_obj_t*   _probeSaveStatus   = nullptr;
+    lv_obj_t*   _probeSaveVolLabels[2] = {};  // "Save Flash"/"Save SD", or "Overwrite ..."
+    std::string _probeOverwritePath;            // set when the file exists; pressing again replaces it
+    std::string _probeSaveName;                 // offered next time: the last name saved or loaded
+    lv_obj_t*   _probeLoadPanel  = nullptr;
+    lv_obj_t*   _probeLoadList   = nullptr;
+    lv_obj_t*   _probeLoadStatus = nullptr;
+    std::vector<std::string> _probeLoadPaths;  // indexed by the list buttons' user_data
+
+    void        buildProbeSave(lv_obj_t* screen);
+    void        buildProbeLoad(lv_obj_t* screen);
+    void        resetProbeOverwrite();
+    void        saveProbeFile(int volumeIdx);
+    static void onProbeSaveClick(lv_event_t* e);
+    static void onProbeSaveCancelClick(lv_event_t* e);
+    static void onProbeSaveVolumeClick(lv_event_t* e);
+    static void onProbeSaveKeyboardChanged(lv_event_t* e);
+    static void onProbeLoadClick(lv_event_t* e);
+    static void onProbeLoadCancelClick(lv_event_t* e);
+    static void onProbeLoadItemClick(lv_event_t* e);
 
     // ---- DRO formatting / units (gui.py's in_inches()/format_dro()/etc.) ----
     bool        in_inches() const;

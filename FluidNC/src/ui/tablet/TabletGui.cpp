@@ -2,11 +2,16 @@
 #include "../LCDChannel.h"
 
 #include "Machine/MachineConfig.h"  // config
+#include "FileStream.h"              // Probe Save/Load
+#include "FluidPath.h"
+#include "HashFS.h"
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <memory>
 #include <Arduino.h>  // millis()
 
 // ============================================================================
@@ -1678,6 +1683,7 @@ void TabletGui::handle_error(const std::string& msg) {
 
 void TabletGui::probe_failed(const std::string& msg) {
     add_message(msg);
+    _probePending = 0;  // A failed probe ends the whole sequence
     if (_probeResultLabel) {
         lv_label_set_text(_probeResultLabel, ("FAILED\n" + msg).c_str());
         lv_obj_set_style_bg_color(_probeIndicator, _theme.red, 0);
@@ -1686,12 +1692,20 @@ void TabletGui::probe_failed(const std::string& msg) {
 
 // mpos is machine position for every configured axis (see
 // GrblParser::grbl_get_probe_result()'s own comment on units following
-// whatever $13 has FluidNC set to report in) -- only _lastProbedAxis
-// (set by executeProbe() right before sending the probe command) is
-// actually shown, same as FluidTouch's own single-axis result display.
+// whatever $13 has FluidNC set to report in). Edge shows only
+// _lastProbedAxis (set by executeProbe()), same as FluidTouch's own
+// single-axis result display; Bore collects every touch -- see
+// boreProbeResult().
 void TabletGui::probe_succeeded(const std::vector<float>& mpos) {
     if (!_probeResultLabel) {
         return;
+    }
+    if (_lastProbedAxis == '\0' && !_probeTouchTags.empty()) {
+        boreProbeResult(mpos);
+        return;
+    }
+    if (_probePending > 0) {
+        _probePending--;
     }
     int axisIdx = -1;
     switch (_lastProbedAxis) {
@@ -1707,14 +1721,16 @@ void TabletGui::probe_succeeded(const std::vector<float>& mpos) {
         default:
             break;
     }
-    char result[64];
+    // With the slow probe on, the fast touch comes first
+    const char* heading = _probePending > 0 ? "Fast probe touched" : "SUCCESS";
+    char        result[64];
     if (axisIdx >= 0 && axisIdx < (int)mpos.size()) {
-        snprintf(result, sizeof(result), "SUCCESS\n%c: %.3f", _lastProbedAxis, mpos[axisIdx]);
+        snprintf(result, sizeof(result), "%s\n%c: %.3f", heading, _lastProbedAxis, mpos[axisIdx]);
     } else {
-        snprintf(result, sizeof(result), "SUCCESS");
+        snprintf(result, sizeof(result), "%s", heading);
     }
     lv_label_set_text(_probeResultLabel, result);
-    lv_obj_set_style_bg_color(_probeIndicator, _theme.green, 0);
+    lv_obj_set_style_bg_color(_probeIndicator, _probePending > 0 ? _theme.gray : _theme.green, 0);
 }
 
 void TabletGui::handle_json(const std::string& msg) {
@@ -1729,7 +1745,14 @@ bool TabletGui::handleLine(const std::string& line) {
     if (line.empty()) {
         return true;
     }
-    if (_grbl.handle_message(line)) {
+    bool handled = _grbl.handle_message(line);
+    // GrblParser's probing flag is cleared by each probe report; keep it
+    // armed while a multi-touch sequence still expects more (see
+    // _probePending)
+    if (_probePending > 0) {
+        _grbl.begin_probing();
+    }
+    if (handled) {
         return true;
     }
     add_message(line);
@@ -3478,18 +3501,47 @@ void TabletGui::onMdiPlayClick(lv_event_t* e) {
 }
 
 // ============================================================================
-// Probe pane -- see its header comment for the FluidTouch design this is
-// based on.
+// Probe pane -- see its header comment. The settings and the G-code they
+// generate are in ProbeCommands.cpp; this is their UI.
 // ============================================================================
 
 namespace {
-    // Shared between buildProbe() (button creation), updateProbeModeUI()
-    // (highlight), and onProbeAxisSelectClick() (which axis a tapped
-    // button's slot index means) -- one definition of "what each axis
-    // button is" rather than three. No direction here: it's just the
-    // sign of _probeDist (typed via the keypad's own +- key), the same
-    // in all three coordinate modes.
-    constexpr char kProbeAxisLetters[3] = { 'X', 'Y', 'Z' };
+    constexpr char        kProbeAxisLetters[3] = { 'X', 'Y', 'Z' };
+    const char* const     kBoreAxisChoices[3]  = { "X", "Y", "XY" };
+    // Save/Load locations, indexed like _probeSaveVolLabels
+    const char* const     kProbeVolumeNames[2] = { "Flash", "SD" };
+    const char* const     kProbeVolumeDirs[2]  = { "/localfs/probe", "/sd/probe" };
+
+    // Filename keyboard: letters, digits, _ and -, with LVGL's own "abc"/
+    // "ABC" keys switching between these two maps -- lv_keyboard handles
+    // those itself, as the Shift key.
+    const char* const kProbeNameMapUpper[] = {
+        "1", "2", "3", "4", "5", "6", "7", "8", "9", "0", LV_SYMBOL_BACKSPACE, "\n",
+        "Q", "W", "E", "R", "T", "Y", "U", "I", "O", "P", "\n",
+        "A", "S", "D", "F", "G", "H", "J", "K", "L", "_", "\n",
+        "abc", "Z", "X", "C", "V", "B", "N", "M", "-", "\n",
+        LV_SYMBOL_LEFT, LV_SYMBOL_RIGHT, "",
+    };
+    const char* const kProbeNameMapLower[] = {
+        "1", "2", "3", "4", "5", "6", "7", "8", "9", "0", LV_SYMBOL_BACKSPACE, "\n",
+        "q", "w", "e", "r", "t", "y", "u", "i", "o", "p", "\n",
+        "a", "s", "d", "f", "g", "h", "j", "k", "l", "_", "\n",
+        "ABC", "z", "x", "c", "v", "b", "n", "m", "-", "\n",
+        LV_SYMBOL_LEFT, LV_SYMBOL_RIGHT, "",
+    };
+    // One entry per button above (11+10+10+9+2 = 42), which
+    // lv_keyboard_set_map() requires -- see mdiKeyboardCtrlMap's comment
+    #define W1 LV_BUTTONMATRIX_CTRL_WIDTH_1
+    #define WS ((lv_buttonmatrix_ctrl_t)(LV_BUTTONMATRIX_CTRL_WIDTH_1 | LV_KEYBOARD_CTRL_BUTTON_FLAGS))
+    const lv_buttonmatrix_ctrl_t kProbeNameCtrlMap[42] = {
+        W1, W1, W1, W1, W1, W1, W1, W1, W1, W1, WS,
+        W1, W1, W1, W1, W1, W1, W1, W1, W1, W1,
+        W1, W1, W1, W1, W1, W1, W1, W1, W1, W1,
+        WS, W1, W1, W1, W1, W1, W1, W1, W1,
+        WS, WS,
+    };
+    #undef W1
+    #undef WS
 }  // namespace
 
 void TabletGui::buildProbe(lv_obj_t* screen) {
@@ -3511,15 +3563,21 @@ void TabletGui::buildProbe(lv_obj_t* screen) {
     _probePanel                  = make_area(_overlay, panel_margin, panel_top_margin, panel_w, panel_h, _theme.numpad_bg);
     lv_obj_remove_flag(_probePanel, LV_OBJ_FLAG_SCROLLABLE);
 
-    // Matches the Spindle pane's title strip size/font, not
-    // kExpandTopRowH/_f32/kMessagesBtnSize (the Files/Messages
-    // convention) -- see its own comment on why that stripe looked
-    // oversized for a pane with this few controls.
+    // Matches the Spindle pane's title strip size/font. The Edge/Bore
+    // operation selector sits here too -- the selector row below is
+    // already full with Edge's mode and axis buttons.
     static constexpr int topRowH      = 40;
     static constexpr int closeBtnSize = 32;
     make_area(_probePanel, 0, 0, panel_w, topRowH, _theme.files_bg);
     lv_obj_t* probeTitle = make_label(_probePanel, 12, (topRowH - 32) / 2, 200, 32, "Probe Wizard", _f28);
     lv_obj_set_style_text_color(probeTitle, lv_color_black(), 0);
+    static const char* const kProbeOpLabels[2] = { "Edge", "Bore" };
+    for (int i = 0; i < 2; i++) {
+        lv_obj_t* btn = lv_obj_get_parent(
+            make_button(kProbeOpLabels[i], _probePanel, 240 + i * 98, (topRowH - closeBtnSize) / 2, 90, closeBtnSize, _f20, &TabletGui::onProbeOpClick));
+        lv_obj_set_user_data(btn, (void*)(intptr_t)i);
+        _probeOpButtons[i] = btn;
+    }
     make_button(LV_SYMBOL_DOWN,
                 _probePanel,
                 panel_w - closeBtnSize - 8,
@@ -3532,15 +3590,10 @@ void TabletGui::buildProbe(lv_obj_t* screen) {
     static constexpr int leftX      = 20;
     int                  contentTop = topRowH + 20;
 
-    // ---- Coordinate mode + axis, sharing one row: both are shared
-    // across probe phases (a second, slower-feed probe phase -- see the
-    // design discussion this followed from -- is coming, reusing the
-    // same mode/axis selection rather than picking it twice). Mode is
-    // Relative (G91 delta -- today's original behavior), Absolute (G90
-    // target in the current work coordinate system), or Machine (G53
-    // target); axis is X/Y/Z, with direction just the sign of the
-    // Distance field below (typed via the keypad's own +- key) rather
-    // than a separate button. Both single-select -- see
+    // ---- Selector row. Edge: coordinate mode (G53 machine target, G91
+    // relative distance, G90 absolute target) and axis, with direction
+    // just the sign of Distance. Bore: X, Y, or XY, and the Zero WCS
+    // toggle. Only one operation's buttons are shown at a time -- see
     // updateProbeModeUI(). ----
     static constexpr int     topRowSelH          = 48;
     static constexpr int     modeBtnW            = 100;
@@ -3564,23 +3617,20 @@ void TabletGui::buildProbe(lv_obj_t* screen) {
         lv_obj_set_user_data(btn, (void*)(intptr_t)i);
         _probeAxisButtons[i] = btn;
     }
+    for (int i = 0; i < 3; i++) {
+        lv_obj_t* btn = lv_obj_get_parent(make_button(
+            kBoreAxisChoices[i], _probePanel, leftX + i * (axisBtnW + axisGap), topSelY, axisBtnW, topRowSelH, _f24, &TabletGui::onProbeBoreAxisClick));
+        lv_obj_set_user_data(btn, (void*)(intptr_t)i);
+        _probeBoreAxisButtons[i] = btn;
+    }
+    _probeZeroBtn = lv_obj_get_parent(make_button(
+        "Zero WCS", _probePanel, leftX + 3 * (axisBtnW + axisGap) + groupGap, topSelY, 140, topRowSelH, _f20, &TabletGui::onProbeZeroClick));
     int topSelBottom = topSelY + topRowSelH;
 
-    // ---- Feed / Distance (or Target, in Absolute/Machine mode -- see
-    // updateProbeModeUI()) / Retract / Thickness, one row of columns
-    // (header above value, rather than beside it) instead of stacked
-    // rows. No unit shown -- mm vs in depends on $13 and mm/min vs
-    // rev/min on spindle vs laser, so a fixed unit label was presumptuous
-    // either way. A "Fast"/"Slow" label sits to the left of each row --
-    // "Slow" is itself a button (see onProbeSlowToggleClick()) toggling
-    // the second, slower probe phase on/off; the row stays laid out
-    // either way (see updateProbeModeUI()'s graying) rather than
-    // reflowing the panel when toggled. ----
-    // Row 2 (slow) has no header labels of its own -- it shares row 1's
-    // columns directly above it, so repeating Feed/Distance/Retract/
-    // Thickness would be redundant. "Fast"/"Slow" sit to the left, sized
-    // and vertically aligned to just the value-button row they label,
-    // not the header above it.
+    // ---- Rate / Distance / Retract / Thickness columns (Search and Tip
+    // Dia in Bore), header above value, with a Fast row and a Slow row.
+    // "Slow" is itself a button toggling the second, slower probe. No unit
+    // shown -- mm vs in depends on $13. Row 2 shares row 1's headers. ----
     static constexpr int labelColW    = 60;
     static constexpr int labelGap     = 10;
     static constexpr int paramsStartX = leftX + labelColW + labelGap;
@@ -3595,88 +3645,61 @@ void TabletGui::buildProbe(lv_obj_t* screen) {
     int                  valueY2      = valueY1 + valueH + rowGap2;
     int                  rowBottom2   = valueY2 + valueH;
 
-    // idx matches onProbeValueClick()'s switch: 0-3 = fast phase
-    // feed/dist/retract/thickness, 4-7 = the same for the slow phase.
-    // Returns the value button's own clickable container (not its
-    // interior label, which make_button() returns) so callers that need
-    // to gray a field out (Retract, and the whole slow row) can. header
-    // may be nullptr to build a value-only field (used for row 2).
-    auto addParamField =
-        [&](const char* header, int col, int rowValueY, int idx, const std::string& initial, lv_obj_t*& valueLabel, lv_obj_t** headerObjOut) {
-            int x = paramsStartX + col * (colW + colGap);
-            if (header) {
-                lv_obj_t* headerObj = make_label(_probePanel, x, headerY1, colW, headerH, header, _f20);
-                if (headerObjOut) {
-                    *headerObjOut = headerObj;
-                }
-            }
-            lv_obj_t* btn = lv_obj_get_parent(
-                valueLabel = make_button(initial, _probePanel, x, rowValueY, colW, valueH, _f24, &TabletGui::onProbeValueClick));
-            lv_obj_set_user_data(btn, (void*)(intptr_t)idx);
-            return btn;
-        };
-
+    static const char* const kHeaders[4] = { "Rate", "Distance", "Retract", "Thickness" };
+    for (int col = 0; col < 4; col++) {
+        int       x      = paramsStartX + col * (colW + colGap);
+        lv_obj_t* header = make_label(_probePanel, x, headerY1, colW, headerH, kHeaders[col], _f20);
+        if (col == 1) {
+            _probeDistWordLabel = header;
+        } else if (col == 3) {
+            _probeThicknessWordLabel = header;
+        }
+        for (int row = 0; row < 2; row++) {
+            // Labels are filled in by updateProbeModeUI()
+            lv_obj_t* label = make_button("", _probePanel, x, row ? valueY2 : valueY1, colW, valueH, _f24, &TabletGui::onProbeValueClick);
+            lv_obj_t* btn   = lv_obj_get_parent(label);
+            lv_obj_set_user_data(btn, (void*)(intptr_t)(row * 4 + col));
+            _probeValueLabels[row][col] = label;
+            _probeValueBtns[row][col]   = btn;
+        }
+    }
     make_label(_probePanel, leftX, valueY1, labelColW, valueH, "Fast", _f20);
-    addParamField("Rate", 0, valueY1, 0, _probeFeed, _probeFeedLabel, nullptr);
-    addParamField("Distance", 1, valueY1, 1, _probeDist, _probeDistLabel, &_probeDistWordLabel);
-    addParamField("Retract", 2, valueY1, 2, _probeRetract, _probeRetractLabel, nullptr);
-    _probeThicknessRow[1] = addParamField("Thickness", 3, valueY1, 3, _probeThickness, _probeThicknessLabel, &_probeThicknessRow[0]);
-
     _probeSlowToggleBtn =
         lv_obj_get_parent(make_button("Slow", _probePanel, leftX, valueY2, labelColW, valueH, _f20, &TabletGui::onProbeSlowToggleClick));
-    _probeSlowValueBtns[0] = addParamField(nullptr, 0, valueY2, 4, _probeFeed2, _probeFeed2Label, nullptr);
-    _probeSlowValueBtns[1] = addParamField(nullptr, 1, valueY2, 5, _probeDist2, _probeDist2Label, nullptr);
-    _probeSlowValueBtns[2] = addParamField(nullptr, 2, valueY2, 6, _probeRetract2, _probeRetract2Label, nullptr);
-    _probeSlowValueBtns[3] = addParamField(nullptr, 3, valueY2, 7, _probeThickness2, _probeThickness2Label, nullptr);
 
-    int sectionBottom = rowBottom2;
-
-    // ---- Command preview, with Send to its right: dispatches whatever
-    // the preview is currently showing, built from the exact same
-    // buildProbeCommands() so it can never drift from what actually gets
-    // sent. The preview is always visible, independent of the probe
-    // result below -- see the design discussion this followed from. ----
-    int previewY = sectionBottom + 12;
-    // Tall enough for the worst case: the #<_incremental> save line, two
-    // G38.2 probe moves, two retracts, and the restore-mode line, all at
-    // once when the slow phase is enabled -- see buildProbeCommands().
+    // ---- Command preview, with Send/Save/Load to its right. Send
+    // dispatches exactly what the preview shows -- both come from
+    // buildProbeCommands(). An XY Bore with the slow probe is ~25 lines,
+    // so the preview scrolls. ----
+    int                  previewY   = rowBottom2 + 12;
     static constexpr int previewH   = 150;
     static constexpr int sendBtnW   = 140;
     static constexpr int sendGap    = 16;
     int                  previewW   = panel_w - 2 * leftX - sendGap - sendBtnW;
     lv_obj_t*            previewBox = make_area(_probePanel, leftX, previewY, previewW, previewH, _theme.highlight_bg);
-    _probePreviewLabel              = lv_label_create(previewBox);
+    lv_obj_add_flag(previewBox, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_scrollbar_mode(previewBox, LV_SCROLLBAR_MODE_AUTO);
+    lv_obj_set_style_pad_all(previewBox, 6, 0);
+    _probePreviewLabel = lv_label_create(previewBox);
     lv_label_set_long_mode(_probePreviewLabel, LV_LABEL_LONG_WRAP);
-    lv_obj_set_pos(_probePreviewLabel, 8, 4);
-    lv_obj_set_size(_probePreviewLabel, previewW - 16, previewH - 8);
+    lv_obj_set_width(_probePreviewLabel, previewW - 20);
+    lv_obj_set_height(_probePreviewLabel, LV_SIZE_CONTENT);
     lv_obj_set_style_text_font(_probePreviewLabel, _f18, 0);
     lv_obj_set_style_text_color(_probePreviewLabel, _theme.fg, 0);
 
-    // Sized on their own (not previewH, now tall enough for several
-    // lines of preview text) and vertically centered as a pair alongside
-    // it instead. Save sits below Play, sharing its width.
-    static constexpr int sendBtnH    = 56;
-    static constexpr int saveBtnH    = 56;
-    static constexpr int sendSaveGap = 8;
-    int                  btnColY     = previewY + (previewH - (sendBtnH + sendSaveGap + saveBtnH)) / 2;
-    _probeSendBtn                    = lv_obj_get_parent(make_button(
-        LV_SYMBOL_PLAY, _probePanel, leftX + previewW + sendGap, btnColY, sendBtnW, sendBtnH, _f28, &TabletGui::onProbeSendClick));
-    // Save is a stub for now -- see onProbeSaveClick()/showProbeSaveDialog().
-    _probeSaveBtn = lv_obj_get_parent(make_button(LV_SYMBOL_SAVE,
-                                                  _probePanel,
-                                                  leftX + previewW + sendGap,
-                                                  btnColY + sendBtnH + sendSaveGap,
-                                                  sendBtnW,
-                                                  saveBtnH,
-                                                  _f28,
-                                                  &TabletGui::onProbeSaveClick));
+    static constexpr int btnH   = 44;
+    static constexpr int btnGap = 8;
+    int                  btnX   = leftX + previewW + sendGap;
+    int                  btnY   = previewY + (previewH - (3 * btnH + 2 * btnGap)) / 2;
+    _probeSendBtn = lv_obj_get_parent(make_button(LV_SYMBOL_PLAY, _probePanel, btnX, btnY, sendBtnW, btnH, _f28, &TabletGui::onProbeSendClick));
+    _probeSaveBtn = lv_obj_get_parent(
+        make_button("Save", _probePanel, btnX, btnY + btnH + btnGap, sendBtnW, btnH, _f24, &TabletGui::onProbeSaveClick));
+    _probeLoadBtn = lv_obj_get_parent(
+        make_button("Load", _probePanel, btnX, btnY + 2 * (btnH + btnGap), sendBtnW, btnH, _f24, &TabletGui::onProbeLoadClick));
 
-    // ---- Result readout, below the preview. Independent state of its
-    // own -- see the design discussion this followed from -- only
-    // updated by executeProbe()/probe_failed()/probe_succeeded(), never
-    // by the live preview above. Left below by _numEntry when it's open,
-    // same trade-off as the Spindle pane's M3/4/5 row -- not needed while
-    // typing a parameter's value. ----
+    // ---- Result readout, below the preview. Only updated by
+    // executeProbe()/probe_failed()/probe_succeeded(). "Saved/Loaded
+    // <file>" sits at the right of its heading, under Load. ----
     int resultY = previewY + previewH + 10;
 
     _probeIndicator = lv_obj_create(_probePanel);
@@ -3689,37 +3712,23 @@ void TabletGui::buildProbe(lv_obj_t* screen) {
     lv_obj_remove_flag(_probeIndicator, LV_OBJ_FLAG_SCROLLABLE);
 
     make_label(_probePanel, leftX + 32, resultY - 4, 300, 28, "PROBE RESULT", _f24);
+    _probeFileMsg = make_label(_probePanel, panel_w - leftX - 420, resultY - 2, 420, 24, "", _f18);
+    lv_obj_set_style_text_align(_probeFileMsg, LV_TEXT_ALIGN_RIGHT, 0);
+    lv_obj_set_style_text_color(_probeFileMsg, _theme.green, 0);
 
+    // Two lines: Bore's result puts SUCCESS and the center on the first
     static constexpr int resultBoxH = 64;
     lv_obj_t*            resultBox  = make_area(_probePanel, leftX, resultY + 34, panel_w - 2 * leftX, resultBoxH, _theme.highlight_bg);
     _probeResultLabel               = make_label(resultBox, 0, 0, panel_w - 2 * leftX, resultBoxH, "No probe data", _f24);
     _probeResultBottomY             = resultY + 34 + resultBoxH;
 
-    // See _numEntry's own comment: reparented per-attach, so no fixed
-    // home here -- onProbeValueClick() centers it in the space between
-    // _probeResultBottomY and this panel's own bottom edge each time a
-    // field is tapped.
-
-    // ---- Save dialog: stub for now (Save just shows this placeholder
-    // instead of actually persisting anything -- see onProbeSaveClick()).
-    // Parented to _probePanel and centered on it, same "hidden until
-    // needed" idiom as the panel itself. ----
-    static constexpr int dialogW = 260;
-    static constexpr int dialogH = 140;
-    int                  dialogX = (panel_w - dialogW) / 2;
-    int                  dialogY = (panel_h - dialogH) / 2;
-    _probeSaveDialog             = make_area(_probePanel, dialogX, dialogY, dialogW, dialogH, _theme.files_bg);
-    lv_obj_set_style_border_width(_probeSaveDialog, _theme.border_width, 0);
-    lv_obj_set_style_border_color(_probeSaveDialog, _theme.border_color, 0);
-    lv_obj_t* dialogLabel = make_label(_probeSaveDialog, 0, 40, dialogW, 32, "Later...", _f28);
-    lv_obj_set_style_text_align(dialogLabel, LV_TEXT_ALIGN_CENTER, 0);
-    make_button(LV_SYMBOL_OK, _probeSaveDialog, (dialogW - 60) / 2, dialogH - 52, 60, 40, _f24, &TabletGui::onProbeSaveDialogCloseClick);
-    lv_obj_add_flag(_probeSaveDialog, LV_OBJ_FLAG_HIDDEN);
-
     updateProbeModeUI();
     updateProbePreview();
 
     lv_obj_add_flag(_probePanel, LV_OBJ_FLAG_HIDDEN);
+
+    buildProbeSave(screen);
+    buildProbeLoad(screen);
 }
 
 void TabletGui::showProbePane() {
@@ -3731,6 +3740,8 @@ void TabletGui::showProbePane() {
 }
 
 void TabletGui::hideProbePane() {
+    lv_obj_add_flag(_probeSavePanel, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_add_flag(_probeLoadPanel, LV_OBJ_FLAG_HIDDEN);
     lv_obj_add_flag(_probePanel, LV_OBJ_FLAG_HIDDEN);
 }
 
@@ -3738,35 +3749,50 @@ void TabletGui::onProbeCloseClick(lv_event_t* e) {
     static_cast<TabletGui*>(lv_event_get_user_data(e))->hideProbePane();
 }
 
-// Save doesn't persist anything yet -- just a placeholder for where
-// saving a probe cycle will eventually hook in.
-void TabletGui::onProbeSaveClick(lv_event_t* e) {
-    lv_obj_remove_flag(static_cast<TabletGui*>(lv_event_get_user_data(e))->_probeSaveDialog, LV_OBJ_FLAG_HIDDEN);
+namespace {
+    int userIndex(lv_event_t* e) {
+        return (int)(intptr_t)lv_obj_get_user_data(lv_event_get_target_obj(e));
+    }
 }
 
-void TabletGui::onProbeSaveDialogCloseClick(lv_event_t* e) {
-    lv_obj_add_flag(static_cast<TabletGui*>(lv_event_get_user_data(e))->_probeSaveDialog, LV_OBJ_FLAG_HIDDEN);
+void TabletGui::onProbeOpClick(lv_event_t* e) {
+    auto* self    = static_cast<TabletGui*>(lv_event_get_user_data(e));
+    self->_probe.op = userIndex(e) ? ProbeSettings::Op::Bore : ProbeSettings::Op::Edge;
+    self->updateProbeModeUI();
+    self->updateProbePreview();
 }
 
 void TabletGui::onProbeModeClick(lv_event_t* e) {
-    auto* self = static_cast<TabletGui*>(lv_event_get_user_data(e));
-    int   idx  = (int)(intptr_t)lv_obj_get_user_data(lv_event_get_target_obj(e));
-    self->_probeCoordMode = static_cast<ProbeCoordMode>(idx);
+    auto* self      = static_cast<TabletGui*>(lv_event_get_user_data(e));
+    self->_probe.mode = static_cast<ProbeSettings::Mode>(userIndex(e));
     self->updateProbeModeUI();
     self->updateProbePreview();
 }
 
 void TabletGui::onProbeAxisSelectClick(lv_event_t* e) {
-    auto* self = static_cast<TabletGui*>(lv_event_get_user_data(e));
-    int   idx  = (int)(intptr_t)lv_obj_get_user_data(lv_event_get_target_obj(e));
-    self->_probeSelAxis = kProbeAxisLetters[idx];
+    auto* self      = static_cast<TabletGui*>(lv_event_get_user_data(e));
+    self->_probe.axis = kProbeAxisLetters[userIndex(e)];
+    self->updateProbeModeUI();
+    self->updateProbePreview();
+}
+
+void TabletGui::onProbeBoreAxisClick(lv_event_t* e) {
+    auto* self          = static_cast<TabletGui*>(lv_event_get_user_data(e));
+    self->_probe.boreAxes = kBoreAxisChoices[userIndex(e)];
+    self->updateProbeModeUI();
+    self->updateProbePreview();
+}
+
+void TabletGui::onProbeZeroClick(lv_event_t* e) {
+    auto* self         = static_cast<TabletGui*>(lv_event_get_user_data(e));
+    self->_probe.zeroWcs = !self->_probe.zeroWcs;
     self->updateProbeModeUI();
     self->updateProbePreview();
 }
 
 void TabletGui::onProbeSlowToggleClick(lv_event_t* e) {
-    auto* self                       = static_cast<TabletGui*>(lv_event_get_user_data(e));
-    self->_probeSecondPhaseEnabled = !self->_probeSecondPhaseEnabled;
+    auto* self      = static_cast<TabletGui*>(lv_event_get_user_data(e));
+    self->_probe.slow = !self->_probe.slow;
     self->updateProbeModeUI();
     self->updateProbePreview();
 }
@@ -3775,218 +3801,95 @@ void TabletGui::onProbeSendClick(lv_event_t* e) {
     static_cast<TabletGui*>(lv_event_get_user_data(e))->executeProbe();
 }
 
-// Highlights the selected mode/axis buttons and relabels the "Distance"
-// column headers to "Target" outside Relative mode. Retract and the
-// slow-phase row are available in every coordinate mode: in Relative
-// mode, Distance's own sign tells us which way to retract (Retract's
-// typed sign is ignored there); in Absolute/Machine mode, Distance is an
-// absolute target with no direction to infer from, so Retract's own sign
-// is what supplies it instead -- see buildProbeCommands().
+// The setting shown in a value button: Bore's Search and Tip Dia take the
+// fast row's Distance and Thickness columns
+std::string* TabletGui::probeValueField(int row, int col) {
+    bool bore = _probe.op == ProbeSettings::Op::Bore;
+    if (row == 0) {
+        switch (col) {
+            case 0:
+                return &_probe.feed;
+            case 1:
+                return bore ? &_probe.search : &_probe.dist;
+            case 2:
+                return &_probe.retract;
+            default:
+                return bore ? &_probe.tip : &_probe.thickness;
+        }
+    }
+    switch (col) {
+        case 0:
+            return &_probe.feed2;
+        case 1:
+            return &_probe.dist2;
+        case 2:
+            return &_probe.retract2;
+        default:
+            return &_probe.thickness2;
+    }
+}
+
+// Highlights the selected operation/mode/axis buttons, shows only the
+// current operation's selector buttons, relabels the column headers, fills
+// in the value buttons, and grays out fields the current settings don't
+// use.
 void TabletGui::updateProbeModeUI() {
-    bool relative = _probeCoordMode == ProbeCoordMode::Relative;
-
-    for (int i = 0; i < 3; i++) {
-        lv_obj_set_style_bg_color(_probeModeButtons[i], i == (int)_probeCoordMode ? _theme.highlight_bg : _theme.bg, 0);
-    }
-    for (int i = 0; i < 3; i++) {
-        lv_obj_set_style_bg_color(_probeAxisButtons[i], kProbeAxisLetters[i] == _probeSelAxis ? _theme.highlight_bg : _theme.bg, 0);
-    }
-
-    lv_label_set_text(_probeDistWordLabel, relative ? "Distance" : "Target");
-
-    lv_obj_set_style_bg_color(_probeSlowToggleBtn, _probeSecondPhaseEnabled ? _theme.highlight_bg : _theme.bg, 0);
-    bool slowActive = _probeSecondPhaseEnabled;
-    for (int i = 0; i < 4; i++) {
-        lv_obj_set_style_bg_color(_probeSlowValueBtns[i], slowActive ? _theme.bg : _theme.disabled_bg, 0);
-        set_flag(_probeSlowValueBtns[i], LV_OBJ_FLAG_CLICKABLE, slowActive);
-    }
-
-    // The fast pass's own P<thickness> is forced to 0 whenever the slow
-    // phase actually runs (see buildProbeCommands()) -- thickness only
-    // makes sense applied to the probe result actually used, and that's
-    // the slow pass's once it's active. Grayed out to reflect that, but
-    // _probeThickness itself is left alone so the typed value comes back
-    // if the slow phase gets disabled again.
-    lv_obj_set_style_text_color(_probeThicknessRow[0], slowActive ? _theme.gray : _theme.fg, 0);
-    lv_obj_set_style_bg_color(_probeThicknessRow[1], slowActive ? _theme.disabled_bg : _theme.bg, 0);
-    set_flag(_probeThicknessRow[1], LV_OBJ_FLAG_CLICKABLE, !slowActive);
-}
-
-// Builds the exact G-code sequence executeProbe() would send for the
-// current mode/axis/parameter selection -- shared by updateProbePreview()
-// (so the preview can't drift from reality) and executeProbe() itself.
-// Returns empty if the current fields don't make sense to send yet (e.g.
-// no feed rate typed).
-//
-// When the slow phase is enabled, appends a second G38.2 (with its own
-// feed/distance/retract/thickness) after the fast phase's probe+retract,
-// for the classic touch/retract/re-probe technique: the fast phase's own
-// Retract is what actually backs off the surface so the slow phase's
-// probe doesn't fire immediately already touching, so the slow phase is
-// skipped if that Retract is 0 even when the toggle is on.
-std::vector<std::string> TabletGui::buildProbeCommands() const {
-    std::vector<std::string> cmds;
-    float feed = atof(_probeFeed.c_str());
-    float dist = atof(_probeDist.c_str());
-    // Only the magnitude matters here -- in Relative mode Retract's own
-    // sign is ignored (see appendRetract()); in Absolute/Machine it's
-    // meaningful, but that's a direction, not part of "is retract even
-    // in use".
-    float retract = fabsf(float(atof(_probeRetract.c_str())));
-
-    // dist is a signed delta in Relative mode (its sign is the
-    // direction), so the only invalid case there is exactly zero -- not
-    // "not positive", since a legitimate -X move is a negative number.
-    // Absolute/Machine's target has no such constraint (0 is a
-    // perfectly good coordinate to probe toward).
-    if (feed <= 0 || (_probeCoordMode == ProbeCoordMode::Relative && dist == 0)) {
-        return cmds;
-    }
-    // The slow phase's own probe move needs the fast phase's Retract to
-    // actually back the tool off the surface first, or it would fire
-    // immediately, already touching -- see updateProbePreview()'s own
-    // check for the specific message shown for this case. Applies in
-    // every coordinate mode now that Retract supplies its own direction
-    // outside Relative mode (see appendRetract()).
-    if (_probeSecondPhaseEnabled && retract <= 0.001f) {
-        return cmds;
-    }
-
-    char        axis      = _probeSelAxis;
-    const char* g53Prefix = (_probeCoordMode == ProbeCoordMode::Machine) ? "G53 " : "";
-    // Set by appendRetract() the one time it actually emits a G91
-    // bracket outside Relative mode (Machine mode's own G53 lines don't
-    // care about G90/G91, so a retract there would otherwise leave the
-    // machine's modal state silently changed to G91 with nothing to
-    // restore it -- see the final restore-mode check below).
-    bool usedG91Bracket = false;
-
-    // extraPrefix carries the initial G91/G90 mode-set (Relative/Absolute
-    // only -- Machine's own g53Prefix already goes on every line, not
-    // just the first) onto the same line as the motion command it
-    // applies to, rather than as its own separate line.
-    auto appendProbeMove = [&](float target, float moveFeed, float thickness, const char* extraPrefix) {
-        char cmd[128];
-        if (thickness > 0.001f) {
-            snprintf(cmd, sizeof(cmd), "%s%sG38.2 %c%.3f F%.0f P%.2f", extraPrefix, g53Prefix, axis, target, moveFeed, thickness);
-        } else {
-            snprintf(cmd, sizeof(cmd), "%s%sG38.2 %c%.3f F%.0f", extraPrefix, g53Prefix, axis, target, moveFeed);
-        }
-        cmds.push_back(cmd);
-    };
-    // moreMotionFollows: true only between the fast phase's retract and
-    // the slow phase's own G38.2 in Absolute mode -- that G38.2 needs
-    // G90 active to interpret its target correctly. Rather than emitting
-    // that G90 as its own line, this returns true so the caller can fold
-    // it onto the front of the next motion line instead. For the
-    // sequence's last retract (single-phase, or the slow phase's own
-    // trailing one), nothing needs G90 afterward, so restoring it here
-    // would just be undone again by the unconditional final
-    // restore-mode line below -- skipped instead (returns false),
-    // leaving that line to pick whatever the machine's real prior mode
-    // was (which may not even be G90).
-    auto appendRetract = [&](float target, float moveRetract, bool moreMotionFollows) -> bool {
-        float magnitude = fabsf(moveRetract);
-        if (magnitude <= 0.001f) {
-            return false;
-        }
-        float signedRetract;
-        if (_probeCoordMode == ProbeCoordMode::Relative) {
-            // Retract's own typed sign is ignored here -- Distance's
-            // sign already tells us which way we approached, so retract
-            // always backs off the opposite way.
-            signedRetract = (target < 0) ? magnitude : -magnitude;
-        } else {
-            // target here is an absolute coordinate, not a delta, so
-            // there's no direction to infer from it -- Retract's own
-            // sign is what the user means by "which way to back off"
-            // instead.
-            signedRetract = moveRetract;
-        }
-        char retractCmd[64];
-        if (_probeCoordMode == ProbeCoordMode::Relative) {
-            // Already in G91 for the whole sequence.
-            snprintf(retractCmd, sizeof(retractCmd), "G0 %c%.2f", axis, signedRetract);
-            cmds.push_back(retractCmd);
-        } else {
-            // Retract is always relative to wherever the probe just
-            // stopped, regardless of the surrounding G90/G53 mode -- G91
-            // on the same line as the move, rather than depending on (or
-            // disturbing) whatever mode the probe moves themselves use.
-            // Machine mode's own G53 lines don't care about G90/G91 at
-            // all, so they never need a restore back to G90 here either
-            // way -- only Absolute's subsequent G38.2 does.
-            snprintf(retractCmd, sizeof(retractCmd), "G91 G0 %c%.2f", axis, signedRetract);
-            cmds.push_back(retractCmd);
-            usedG91Bracket = true;
-            if (moreMotionFollows && _probeCoordMode == ProbeCoordMode::Absolute) {
-                return true;
-            }
-        }
-        return false;
+    bool bore     = _probe.op == ProbeSettings::Op::Bore;
+    bool relative = _probe.mode == ProbeSettings::Mode::Relative;
+    auto highlight = [&](lv_obj_t* btn, bool on) {
+        lv_obj_set_style_bg_color(btn, on ? _theme.highlight_bg : _theme.bg, 0);
     };
 
-    const char* initialModePrefix = (_probeCoordMode == ProbeCoordMode::Relative)
-                                         ? "G91 "
-                                         : (_probeCoordMode == ProbeCoordMode::Absolute ? "G90 " : "");
-    bool twoPhase = _probeSecondPhaseEnabled && retract > 0.001f;
-    // Thickness only makes sense applied to the probe result actually
-    // used -- with the slow phase active, that's its own pass, not the
-    // fast one, so the fast move's P<thickness> is forced to 0 here
-    // (_probeThickness itself is untouched -- see updateProbeModeUI()'s
-    // graying of that field).
-    appendProbeMove(dist, feed, twoPhase ? 0.0f : atof(_probeThickness.c_str()), initialModePrefix);
+    for (int i = 0; i < 2; i++) {
+        highlight(_probeOpButtons[i], (i == 1) == bore);
+    }
+    for (int i = 0; i < 3; i++) {
+        highlight(_probeModeButtons[i], i == (int)_probe.mode);
+        highlight(_probeAxisButtons[i], kProbeAxisLetters[i] == _probe.axis);
+        highlight(_probeBoreAxisButtons[i], _probe.boreAxes == kBoreAxisChoices[i]);
+        set_flag(_probeModeButtons[i], LV_OBJ_FLAG_HIDDEN, bore);
+        set_flag(_probeAxisButtons[i], LV_OBJ_FLAG_HIDDEN, bore);
+        set_flag(_probeBoreAxisButtons[i], LV_OBJ_FLAG_HIDDEN, !bore);
+    }
+    highlight(_probeZeroBtn, _probe.zeroWcs);
+    set_flag(_probeZeroBtn, LV_OBJ_FLAG_HIDDEN, !bore);
+    highlight(_probeSlowToggleBtn, _probe.slow);
 
-    // Retract is passed signed, not as the magnitude in `retract` above --
-    // outside Relative mode its sign is the only thing that says which way
-    // to back off (see appendRetract()).
-    float fastRetract = atof(_probeRetract.c_str());
-    if (twoPhase) {
-        bool needsRestore = appendRetract(dist, fastRetract, /*moreMotionFollows=*/true);
-        float feed2 = atof(_probeFeed2.c_str());
-        float dist2 = atof(_probeDist2.c_str());
-        // Same "zero is only invalid in Relative mode" reasoning as dist
-        // above -- an Absolute/Machine target of 0 is legitimate.
-        if (feed2 > 0 && (_probeCoordMode != ProbeCoordMode::Relative || dist2 != 0)) {
-            // The mode set by initialModePrefix is still in effect here
-            // (Relative/Absolute are modal; the fast phase's own retract
-            // bracket restores it, if needed, by folding "G90 " onto the
-            // front of this line instead of emitting it separately --
-            // Machine's g53Prefix is on every line already, so it never
-            // needs this) -- see appendRetract()'s moreMotionFollows.
-            appendProbeMove(dist2, feed2, atof(_probeThickness2.c_str()), needsRestore ? "G90 " : "");
-            appendRetract(dist2, atof(_probeRetract2.c_str()), /*moreMotionFollows=*/false);
+    lv_label_set_text(_probeDistWordLabel, bore ? "Search" : relative ? "Distance" : "Target");
+    lv_label_set_text(_probeThicknessWordLabel, bore ? "Tip Dia" : "Thickness");
+
+    // Which fields the current settings use. Edge: the fast thickness is
+    // replaced by the slow one when the slow probe runs (its value is
+    // kept). Bore: Retract only backs off before a slow re-probe, and the
+    // slow probe is followed by a G53 move rather than a retract or
+    // thickness.
+    bool used[2][4] = {
+        { true, true, !bore || _probe.slow, bore || !_probe.slow },
+        { _probe.slow, _probe.slow, _probe.slow && !bore, _probe.slow && !bore },
+    };
+    for (int row = 0; row < 2; row++) {
+        for (int col = 0; col < 4; col++) {
+            lv_label_set_text(_probeValueLabels[row][col], probeValueField(row, col)->c_str());
+            lv_obj_set_style_bg_color(_probeValueBtns[row][col], used[row][col] ? _theme.bg : _theme.disabled_bg, 0);
+            set_flag(_probeValueBtns[row][col], LV_OBJ_FLAG_CLICKABLE, used[row][col]);
         }
-    } else {
-        appendRetract(dist, fastRetract, /*moreMotionFollows=*/false);
     }
-
-    if (_probeCoordMode != ProbeCoordMode::Machine || usedG91Bracket) {
-        // The sequence changes the distance mode, so restore whichever of
-        // G90/G91 was active when it started. The controller itself saves
-        // #<_incremental> as the first line, rather than this pane baking
-        // in the mode it last saw -- so the same text is correct whether
-        // it's sent now or saved to a file and run later. Machine mode's
-        // own G53 lines are non-modal and don't need this, unless a
-        // retract's G91 bracket above changed the modal state.
-        cmds.insert(cmds.begin(), "#<saved_incremental>=#<_incremental>");
-        cmds.push_back("G[90+#<saved_incremental>]");
-    }
-    return cmds;
+    lv_obj_set_style_text_color(_probeThicknessWordLabel, used[0][3] ? _theme.fg : _theme.gray, 0);
 }
 
+// Refreshes the preview and Send/Save; called on every settings change,
+// so it also clears the "Saved/Loaded <file>" message
 void TabletGui::updateProbePreview() {
     if (!_probePreviewLabel) {
         return;
     }
-    auto cmds = buildProbeCommands();
-    // Send can't do anything useful with an empty command list (the
-    // preview below is about to explain why), so gray it out rather than
-    // let it dispatch nothing, or the fast-only fallback silently, when
-    // the fields don't add up to something sendable.
-    if (_probeSendBtn) {
-        lv_obj_set_style_bg_color(_probeSendBtn, cmds.empty() ? _theme.disabled_bg : _theme.green, 0);
-        set_flag(_probeSendBtn, LV_OBJ_FLAG_CLICKABLE, !cmds.empty());
+    setProbeFileMsg("");
+    auto cmds = buildProbeCommands(_probe);
+    for (lv_obj_t* btn : { _probeSendBtn, _probeSaveBtn }) {
+        if (btn) {
+            lv_obj_set_style_bg_color(btn, cmds.empty() ? _theme.disabled_bg : (btn == _probeSendBtn ? _theme.green : _theme.bg), 0);
+            set_flag(btn, LV_OBJ_FLAG_CLICKABLE, !cmds.empty());
+        }
     }
     std::string text;
     for (auto& c : cmds) {
@@ -3995,80 +3898,30 @@ void TabletGui::updateProbePreview() {
         }
         text += c;
     }
-    if (text.empty()) {
-        // A zero Fast Retract with the slow phase on is a specific,
-        // diagnosable mistake (see buildProbeCommands()'s own check) --
-        // worth calling out by name rather than the generic message.
-        bool zeroRetractWithSlow = _probeSecondPhaseEnabled && fabsf(float(atof(_probeRetract.c_str()))) <= 0.001f;
-        text = zeroRetractWithSlow ? "Error: Retract is necessary between probing cycles" : "(enter a valid feed rate/distance)";
+    lv_label_set_text(_probePreviewLabel, text.empty() ? probeCommandsError(_probe).c_str() : text.c_str());
+}
+
+void TabletGui::setProbeFileMsg(const std::string& text) {
+    if (_probeFileMsg) {
+        lv_label_set_text(_probeFileMsg, text.c_str());
     }
-    lv_label_set_text(_probePreviewLabel, text.c_str());
 }
 
 void TabletGui::onProbeValueClick(lv_event_t* e) {
     auto* self = static_cast<TabletGui*>(lv_event_get_user_data(e));
-    int   idx  = (int)(intptr_t)lv_obj_get_user_data(lv_event_get_target_obj(e));
+    int   idx  = userIndex(e);
+    int   row  = idx / 4;
+    int   col  = idx % 4;
 
-    // 0-3 = fast phase feed/dist/retract/thickness, 4-7 = the same
-    // fields for the slow phase -- see the design discussion this
-    // followed from.
-    std::string* value;
-    lv_obj_t*    label;
-    int          maxDigits;
-    switch (idx) {
-        case 0:
-            value     = &self->_probeFeed;
-            label     = self->_probeFeedLabel;
-            maxDigits = 5;
-            break;
-        case 1:
-            value = &self->_probeDist;
-            label = self->_probeDistLabel;
-            // 6 rather than 4: in Absolute/Machine mode this is a
-            // signed target coordinate, not just a magnitude, and
-            // machine coordinates can run well past 4 digits.
-            maxDigits = 6;
-            break;
-        case 2:
-            value     = &self->_probeRetract;
-            label     = self->_probeRetractLabel;
-            maxDigits = 4;
-            break;
-        case 3:
-            value     = &self->_probeThickness;
-            label     = self->_probeThicknessLabel;
-            maxDigits = 5;
-            break;
-        case 4:
-            value     = &self->_probeFeed2;
-            label     = self->_probeFeed2Label;
-            maxDigits = 5;
-            break;
-        case 5:
-            value     = &self->_probeDist2;
-            label     = self->_probeDist2Label;
-            maxDigits = 6;
-            break;
-        case 6:
-            value     = &self->_probeRetract2;
-            label     = self->_probeRetract2Label;
-            maxDigits = 4;
-            break;
-        default:
-            value     = &self->_probeThickness2;
-            label     = self->_probeThickness2Label;
-            maxDigits = 5;
-            break;
-    }
-    // Centered (both axes) in the space below the result box -- see
-    // _probeResultBottomY's declaration -- rather than the fixed
-    // "bottom of panel minus a constant" spot other panes use, since
-    // here that space is a real leftover rectangle, not just "whatever's
-    // not covered by fixed lower controls". Reparented into _overlay
-    // (like the Spindle pane's Tool/Speed fields) rather than pinned
-    // inside _probePanel itself, floating over it instead -- see
-    // NumEntry::build()'s comment on why a panel can't reliably host a
-    // child positioned outside its own bounds.
+    std::string* value = self->probeValueField(row, col);
+    lv_obj_t*    label = self->_probeValueLabels[row][col];
+    // Distance/Target is 6 digits: in G90/G53 mode it is a signed
+    // coordinate, and machine coordinates can run well past 4 digits
+    static constexpr int kMaxDigits[4] = { 5, 6, 4, 5 };
+
+    // Centered in the space below the result box, floating over the
+    // panel in _overlay -- see NumEntry::build()'s comment on why a panel
+    // can't reliably host a child positioned outside its own bounds.
     static constexpr int numEntryW = 600;
     static constexpr int numEntryH = 330;
     int                  panel_w   = lv_obj_get_width(self->_probePanel);
@@ -4083,43 +3936,386 @@ void TabletGui::onProbeValueClick(lv_event_t* e) {
             self->updateProbePreview();
         },
         [value]() { return *value; },
-        maxDigits,
+        kMaxDigits[col],
         lv_event_get_target_obj(e),
         self->_overlay,
         panel_x + (panel_w - numEntryW) / 2,
         panel_y + self->_probeResultBottomY + (spaceH - numEntryH) / 2);
 }
 
-// Dispatches exactly the command sequence buildProbeCommands() (and so
-// the live preview) is currently showing for the selected mode/axis and
-// current parameters -- see the design discussion this followed from for
-// why Send doesn't build its own, separate command list.
+// Dispatches exactly the command sequence the preview is showing
 void TabletGui::executeProbe() {
-    auto cmds = buildProbeCommands();
+    auto cmds = buildProbeCommands(_probe);
     if (cmds.empty()) {
         lv_label_set_text(_probeResultLabel, "Error: invalid feed rate or distance");
         return;
     }
+    setProbeFileMsg("");
 
-    _lastProbedAxis = _probeSelAxis;
+    bool bore       = _probe.op == ProbeSettings::Op::Bore;
+    _lastProbedAxis = bore ? '\0' : _probe.axis;
+    _probeTouchTags = probeTouchTags(cmds);
+    _probeTouches.clear();
+    _probePending = _probeTouchTags.size();
 
-    char status[48];
-    snprintf(status, sizeof(status), "Probing %c...", _probeSelAxis);
-    lv_label_set_text(_probeResultLabel, status);
+    std::string status = bore ? "Probing bore " + _probe.boreAxes + "..." : std::string("Probing ") + _probe.axis + "...";
+    lv_label_set_text(_probeResultLabel, status.c_str());
     lv_obj_set_style_bg_color(_probeIndicator, _theme.gray, 0);
 
-    // begin_probing() re-arms _is_probing right before each G38.2 line
-    // specifically (not just once, up front): GrblParser resets it after
-    // dispatching a probe result (see its own comment), so with the slow
-    // phase enabled -- two G38.2 moves, two PRB reports -- the second one
-    // needs its own re-arm or it would silently never reach
-    // probe_succeeded()/probe_failed().
+    // Armed here for the first report; handleLine() re-arms it for the
+    // rest -- see _probePending
+    _grbl.begin_probing();
     for (auto& cmd : cmds) {
-        if (cmd.find("G38.2") != std::string::npos) {
-            _grbl.begin_probing();
-        }
         sendCommand(cmd);
     }
+}
+
+// Records a Bore touch. A later touch of the same wall (the slow re-probe)
+// replaces the earlier one. After the last, shows the center and size per
+// axis, in machine coordinates, like the WebUI's Probe Wizard.
+void TabletGui::boreProbeResult(const std::vector<float>& mpos) {
+    size_t total = _probeTouchTags.size();
+    size_t index = total - _probePending;
+    if (_probePending > 0) {
+        _probePending--;
+    }
+    if (index < total) {
+        const std::string& tag  = _probeTouchTags[index];
+        int                axis = tag[0] - 'X';
+        if (axis >= 0 && axis < (int)mpos.size()) {
+            _probeTouches[tag] = mpos[axis];
+        }
+    }
+    char buf[160];
+    if (_probePending > 0) {
+        snprintf(buf, sizeof(buf), "Probing bore %s... %d of %d touches", _probe.boreAxes.c_str(), (int)(total - _probePending), (int)total);
+        lv_label_set_text(_probeResultLabel, buf);
+        return;
+    }
+    double      tip = std::fabs(ProbeSettings::num(_probe.tip));
+    std::string centers, sizes;
+    for (char axis : _probe.boreAxes) {
+        auto m = _probeTouches.find(std::string(1, axis) + "-");
+        auto p = _probeTouches.find(std::string(1, axis) + "+");
+        if (m == _probeTouches.end() || p == _probeTouches.end()) {
+            continue;
+        }
+        snprintf(buf, sizeof(buf), "  %c %.3f", axis, (m->second + p->second) / 2);
+        centers += buf;
+        snprintf(buf, sizeof(buf), "  %c %.3f", axis, p->second - m->second + tip);
+        sizes += buf;
+    }
+    std::string text = "SUCCESS  Center (mpos)" + centers + "\nSize" + sizes;
+    lv_label_set_text(_probeResultLabel, text.c_str());
+    lv_obj_set_style_bg_color(_probeIndicator, _theme.green, 0);
+}
+
+// ============================================================================
+// Probe Save/Load -- see the header comment on why these use the
+// filesystem directly rather than $-commands.
+// ============================================================================
+
+void TabletGui::buildProbeSave(lv_obj_t* screen) {
+    // Covers the Probe pane exactly. Its coordinates are only computed by
+    // a layout pass.
+    lv_obj_update_layout(_probePanel);
+    int panel_x = lv_obj_get_x(_probePanel);
+    int panel_y = lv_obj_get_y(_probePanel);
+    int panel_w = lv_obj_get_width(_probePanel);
+    int panel_h = lv_obj_get_height(_probePanel);
+    _probeSavePanel = make_area(_overlay, panel_x, panel_y, panel_w, panel_h, _theme.numpad_bg);
+    lv_obj_remove_flag(_probeSavePanel, LV_OBJ_FLAG_SCROLLABLE);
+
+    static constexpr int topRowH = 40;
+    make_area(_probeSavePanel, 0, 0, panel_w, topRowH, _theme.files_bg);
+    lv_obj_t* title = make_label(_probeSavePanel, 12, (topRowH - 32) / 2, 220, 32, "Save Probe", _f28);
+    lv_obj_set_style_text_color(title, lv_color_black(), 0);
+
+    static constexpr int leftX  = 20;
+    static constexpr int labelW = 130;
+    int                  rowY   = topRowH + 16;
+    make_label(_probeSavePanel, leftX, rowY, labelW, 52, "Filename", _f24);
+    _probeSaveText = lv_textarea_create(_probeSavePanel);
+    lv_textarea_set_one_line(_probeSaveText, true);
+    lv_obj_set_pos(_probeSaveText, leftX + labelW + 10, rowY);
+    lv_obj_set_size(_probeSaveText, panel_w - 2 * leftX - labelW - 10, 52);
+    lv_obj_set_scrollbar_mode(_probeSaveText, LV_SCROLLBAR_MODE_OFF);
+    lv_obj_set_style_text_font(_probeSaveText, _f28, 0);
+    lv_obj_set_style_bg_color(_probeSaveText, _theme.highlight_bg, 0);
+    lv_obj_set_style_text_color(_probeSaveText, _theme.fg, 0);
+    lv_obj_set_style_border_color(_probeSaveText, _theme.border_color, 0);
+    lv_obj_set_style_bg_color(_probeSaveText, lv_color_white(), LV_PART_CURSOR);
+    lv_obj_set_style_bg_opa(_probeSaveText, LV_OPA_COVER, LV_PART_CURSOR);
+    // Any edit cancels a pending Overwrite confirmation
+    lv_obj_add_event_cb(_probeSaveText, &TabletGui::onProbeSaveKeyboardChanged, LV_EVENT_VALUE_CHANGED, this);
+
+    _probeSaveStatus = make_label(_probeSavePanel, leftX, rowY + 60, panel_w - 2 * leftX, 28, "", _f20);
+    lv_obj_set_style_text_align(_probeSaveStatus, LV_TEXT_ALIGN_LEFT, 0);
+    lv_obj_set_style_text_color(_probeSaveStatus, _theme.red, 0);
+
+    // Cancel / Save Flash / Save SD along the bottom, keyboard above them
+    static constexpr int btnH = 56;
+    int                  btnY = panel_h - btnH - 12;
+    int                  btnW = (panel_w - 2 * leftX - 2 * 12) / 3;
+    make_button("Cancel", _probeSavePanel, leftX, btnY, btnW, btnH, _f24, &TabletGui::onProbeSaveCancelClick);
+    for (int i = 0; i < 2; i++) {
+        lv_obj_t* label = make_button(std::string("Save ") + kProbeVolumeNames[i],
+                                      _probeSavePanel,
+                                      leftX + (i + 1) * (btnW + 12),
+                                      btnY,
+                                      btnW,
+                                      btnH,
+                                      _f24,
+                                      &TabletGui::onProbeSaveVolumeClick);
+        lv_obj_t* btn   = lv_obj_get_parent(label);
+        lv_obj_set_user_data(btn, (void*)(intptr_t)i);
+        lv_obj_set_style_bg_color(btn, _theme.green, 0);
+        _probeSaveVolLabels[i] = label;
+    }
+
+    int kbY = rowY + 96;
+    _probeSaveKeyboard = lv_keyboard_create(_probeSavePanel);
+    // See buildMdi()'s comment on lv_keyboard_create()'s persistent align
+    lv_obj_set_style_align(_probeSaveKeyboard, LV_ALIGN_TOP_LEFT, 0);
+    lv_keyboard_set_map(_probeSaveKeyboard, LV_KEYBOARD_MODE_TEXT_UPPER, kProbeNameMapUpper, kProbeNameCtrlMap);
+    lv_keyboard_set_map(_probeSaveKeyboard, LV_KEYBOARD_MODE_TEXT_LOWER, kProbeNameMapLower, kProbeNameCtrlMap);
+    lv_keyboard_set_mode(_probeSaveKeyboard, LV_KEYBOARD_MODE_TEXT_UPPER);
+    lv_keyboard_set_popovers(_probeSaveKeyboard, false);
+    lv_obj_set_pos(_probeSaveKeyboard, leftX, kbY);
+    lv_obj_set_size(_probeSaveKeyboard, panel_w - 2 * leftX, btnY - kbY - 12);
+    lv_keyboard_set_textarea(_probeSaveKeyboard, _probeSaveText);
+    // Styled like the MDI keyboard
+    lv_obj_set_style_bg_opa(_probeSaveKeyboard, 0, LV_PART_MAIN);
+    lv_obj_set_style_border_width(_probeSaveKeyboard, 0, LV_PART_MAIN);
+    lv_obj_set_style_pad_all(_probeSaveKeyboard, 4, LV_PART_MAIN);
+    lv_obj_set_style_bg_color(_probeSaveKeyboard, _theme.bg, LV_PART_ITEMS);
+    lv_obj_set_style_bg_opa(_probeSaveKeyboard, LV_OPA_COVER, LV_PART_ITEMS);
+    lv_obj_set_style_border_color(_probeSaveKeyboard, _theme.border_color, LV_PART_ITEMS);
+    lv_obj_set_style_border_width(_probeSaveKeyboard, _theme.border_width, LV_PART_ITEMS);
+    lv_obj_set_style_radius(_probeSaveKeyboard, _theme.radius, LV_PART_ITEMS);
+    lv_obj_set_style_text_color(_probeSaveKeyboard, _theme.fg, LV_PART_ITEMS);
+    lv_obj_set_style_text_font(_probeSaveKeyboard, _f24, LV_PART_ITEMS);
+
+    lv_obj_add_flag(_probeSavePanel, LV_OBJ_FLAG_HIDDEN);
+}
+
+void TabletGui::onProbeSaveClick(lv_event_t* e) {
+    auto* self = static_cast<TabletGui*>(lv_event_get_user_data(e));
+    if (buildProbeCommands(self->_probe).empty()) {
+        return;
+    }
+    lv_textarea_set_text(self->_probeSaveText, self->_probeSaveName.c_str());
+    lv_keyboard_set_mode(self->_probeSaveKeyboard, LV_KEYBOARD_MODE_TEXT_UPPER);
+    self->resetProbeOverwrite();
+    lv_obj_remove_flag(self->_probeSavePanel, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_move_foreground(self->_probeSavePanel);
+}
+
+void TabletGui::onProbeSaveCancelClick(lv_event_t* e) {
+    lv_obj_add_flag(static_cast<TabletGui*>(lv_event_get_user_data(e))->_probeSavePanel, LV_OBJ_FLAG_HIDDEN);
+}
+
+void TabletGui::onProbeSaveKeyboardChanged(lv_event_t* e) {
+    static_cast<TabletGui*>(lv_event_get_user_data(e))->resetProbeOverwrite();
+}
+
+void TabletGui::onProbeSaveVolumeClick(lv_event_t* e) {
+    static_cast<TabletGui*>(lv_event_get_user_data(e))->saveProbeFile(userIndex(e));
+}
+
+// Restores the Save buttons' labels and clears the status, so an Overwrite
+// confirmation never carries over to a different name
+void TabletGui::resetProbeOverwrite() {
+    _probeOverwritePath.clear();
+    for (int i = 0; i < 2; i++) {
+        lv_label_set_text(_probeSaveVolLabels[i], (std::string("Save ") + kProbeVolumeNames[i]).c_str());
+    }
+    lv_label_set_text(_probeSaveStatus, "");
+}
+
+void TabletGui::saveProbeFile(int volumeIdx) {
+    auto status = [this](const std::string& text) { lv_label_set_text(_probeSaveStatus, text.c_str()); };
+
+    std::string name = lv_textarea_get_text(_probeSaveText);
+    while (!name.empty() && name.back() == ' ') {
+        name.pop_back();
+    }
+    if (name.size() > 3 && (name.compare(name.size() - 3, 3, ".nc") == 0 || name.compare(name.size() - 3, 3, ".NC") == 0)) {
+        name.erase(name.size() - 3);
+    }
+    bool valid = !name.empty();
+    for (char c : name) {
+        valid = valid && (std::isalnum((unsigned char)c) || c == '_' || c == '-');
+    }
+    if (!valid) {
+        status("Name may contain only letters, digits, _ and -");
+        return;
+    }
+    auto cmds = buildProbeCommands(_probe);
+    if (cmds.empty()) {
+        status("Nothing to save - the settings are not valid yet");
+        return;
+    }
+
+    std::string dir      = kProbeVolumeDirs[volumeIdx];
+    std::string fullName = dir + "/" + name + ".nc";
+    try {
+        std::error_code ec;
+        FluidPath       dirPath { dir, LocalFS, ec };
+        if (ec) {
+            status(std::string("Cannot access ") + kProbeVolumeNames[volumeIdx] + ": " + ec.message());
+            return;
+        }
+        stdfs::create_directory(dirPath, ec);  // Usually fails just because it exists
+        if (stdfs::exists(dirPath / (name + ".nc"), ec) && _probeOverwritePath != fullName) {
+            _probeOverwritePath = fullName;
+            lv_label_set_text(_probeSaveVolLabels[volumeIdx], (std::string("Overwrite ") + kProbeVolumeNames[volumeIdx]).c_str());
+            status(fullName + " already exists");
+            return;
+        }
+
+        std::string content;
+        for (auto& line : probeHeaderLines(_probe)) {
+            content += line + "\n";
+        }
+        for (auto& line : cmds) {
+            content += line + "\n";
+        }
+        auto      file = std::make_unique<FileStream>(fullName, "w");
+        size_t    n    = file->write((const uint8_t*)content.data(), content.size());
+        FluidPath path = file->fpath();
+        file.reset();  // Closes the file before rehashing it
+        if (n != content.size()) {
+            status("Could not write " + fullName);
+            return;
+        }
+        HashFS::rehash_file(path);
+    } catch (const std::exception& ex) {
+        status("Could not save " + fullName + ": " + ex.what());
+        return;
+    } catch (...) {
+        status("Could not save " + fullName);
+        return;
+    }
+
+    _probeSaveName = name;
+    lv_obj_add_flag(_probeSavePanel, LV_OBJ_FLAG_HIDDEN);
+    setProbeFileMsg("Saved " + fullName);
+}
+
+void TabletGui::buildProbeLoad(lv_obj_t* screen) {
+    lv_obj_update_layout(_probePanel);
+    int panel_x = lv_obj_get_x(_probePanel);
+    int panel_y = lv_obj_get_y(_probePanel);
+    int panel_w = lv_obj_get_width(_probePanel);
+    int panel_h = lv_obj_get_height(_probePanel);
+    _probeLoadPanel = make_area(_overlay, panel_x, panel_y, panel_w, panel_h, _theme.numpad_bg);
+    lv_obj_remove_flag(_probeLoadPanel, LV_OBJ_FLAG_SCROLLABLE);
+
+    static constexpr int topRowH = 40;
+    make_area(_probeLoadPanel, 0, 0, panel_w, topRowH, _theme.files_bg);
+    lv_obj_t* title = make_label(_probeLoadPanel, 12, (topRowH - 32) / 2, 220, 32, "Load Probe", _f28);
+    lv_obj_set_style_text_color(title, lv_color_black(), 0);
+
+    static constexpr int leftX = 20;
+    static constexpr int btnH  = 56;
+    int                  btnY  = panel_h - btnH - 12;
+    _probeLoadStatus           = make_label(_probeLoadPanel, leftX, btnY - 36, panel_w - 2 * leftX, 28, "", _f20);
+    lv_obj_set_style_text_align(_probeLoadStatus, LV_TEXT_ALIGN_LEFT, 0);
+    lv_obj_set_style_text_color(_probeLoadStatus, _theme.red, 0);
+    make_button("Cancel", _probeLoadPanel, panel_w - leftX - 200, btnY, 200, btnH, _f24, &TabletGui::onProbeLoadCancelClick);
+
+    // Filled in by onProbeLoadClick(); scrolls if there are many files
+    int listY      = topRowH + 12;
+    _probeLoadList = make_area(_probeLoadPanel, leftX, listY, panel_w - 2 * leftX, btnY - 44 - listY, _theme.numpad_bg);
+    lv_obj_add_flag(_probeLoadList, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_scrollbar_mode(_probeLoadList, LV_SCROLLBAR_MODE_AUTO);
+
+    lv_obj_add_flag(_probeLoadPanel, LV_OBJ_FLAG_HIDDEN);
+}
+
+// Lists the .nc files in both probe directories. A location that cannot be
+// listed -- no SD card, or no probe directory yet -- contributes nothing.
+void TabletGui::onProbeLoadClick(lv_event_t* e) {
+    auto* self = static_cast<TabletGui*>(lv_event_get_user_data(e));
+    lv_obj_clean(self->_probeLoadList);
+    self->_probeLoadPaths.clear();
+
+    for (const char* dir : kProbeVolumeDirs) {
+        try {
+            std::error_code ec;
+            FluidPath       dirPath { dir, LocalFS, ec };
+            if (ec) {
+                continue;
+            }
+            std::vector<std::string> names;
+            for (stdfs::directory_iterator it { dirPath, ec }, end; !ec && it != end; it.increment(ec)) {
+                std::string name = it->path().filename().string();
+                if (!it->is_directory(ec) && name.size() > 3 &&
+                    (name.compare(name.size() - 3, 3, ".nc") == 0 || name.compare(name.size() - 3, 3, ".NC") == 0)) {
+                    names.push_back(name);
+                }
+            }
+            std::sort(names.begin(), names.end());
+            for (auto& name : names) {
+                self->_probeLoadPaths.push_back(std::string(dir) + "/" + name);
+            }
+        } catch (...) {
+            // Unreadable location; skip it
+        }
+    }
+
+    static constexpr int itemH = 48;
+    int                  w     = lv_obj_get_width(self->_probeLoadList) - 20;
+    for (size_t i = 0; i < self->_probeLoadPaths.size(); i++) {
+        lv_obj_t* label = self->make_button(
+            self->_probeLoadPaths[i], self->_probeLoadList, 0, (int)i * (itemH + 6), w, itemH, self->_f24, &TabletGui::onProbeLoadItemClick);
+        lv_obj_set_style_text_align(label, LV_TEXT_ALIGN_LEFT, 0);
+        lv_obj_set_user_data(lv_obj_get_parent(label), (void*)(intptr_t)i);
+    }
+    lv_label_set_text(self->_probeLoadStatus,
+                      self->_probeLoadPaths.empty() ? "No saved probes in /localfs/probe or /sd/probe" : "");
+    lv_obj_remove_flag(self->_probeLoadPanel, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_move_foreground(self->_probeLoadPanel);
+}
+
+void TabletGui::onProbeLoadCancelClick(lv_event_t* e) {
+    lv_obj_add_flag(static_cast<TabletGui*>(lv_event_get_user_data(e))->_probeLoadPanel, LV_OBJ_FLAG_HIDDEN);
+}
+
+void TabletGui::onProbeLoadItemClick(lv_event_t* e) {
+    auto*       self = static_cast<TabletGui*>(lv_event_get_user_data(e));
+    size_t      idx  = (size_t)userIndex(e);
+    if (idx >= self->_probeLoadPaths.size()) {
+        return;
+    }
+    const std::string& path = self->_probeLoadPaths[idx];
+
+    // Only the settings comment at the top matters
+    std::string text;
+    try {
+        FileStream file(path, "r");
+        char       buf[256];
+        int        n;
+        while (text.size() < 2048 && (n = file.read(buf, sizeof(buf))) > 0) {
+            text.append(buf, n);
+        }
+    } catch (...) {
+        lv_label_set_text(self->_probeLoadStatus, ("Could not read " + path).c_str());
+        return;
+    }
+    if (!applyProbeHeader(text, self->_probe)) {
+        lv_label_set_text(self->_probeLoadStatus, (path + " is not a Probe Wizard file").c_str());
+        return;
+    }
+    lv_obj_add_flag(self->_probeLoadPanel, LV_OBJ_FLAG_HIDDEN);
+    self->updateProbeModeUI();
+    self->updateProbePreview();
+    // After updateProbePreview(), which clears it
+    self->setProbeFileMsg("Loaded " + path);
+    // Offer the same name when saving
+    std::string name = path.substr(path.find_last_of('/') + 1);
+    self->_probeSaveName = name.substr(0, name.size() - 3);
 }
 
 void TabletGui::buildNumpad(lv_obj_t* screen) {
