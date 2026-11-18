@@ -16,8 +16,20 @@
 #define MAX_N_UARTS SOC_UART_NUM
 #define MAX_N_I2C SOC_I2C_NUM
 #define MAX_N_USB_HOST 0
-#define MAX_N_DACS SOC_DAC_PERIPH_NUM
-#define MAX_N_RMT SOC_RMT_GROUPS
+// IDF 5 replaced SOC_DAC_PERIPH_NUM with SOC_DAC_CHAN_NUM; an undefined
+// name would silently count as 0 and compile the DAC spindle out
+#ifdef SOC_DAC_CHAN_NUM
+#    define MAX_N_DACS SOC_DAC_CHAN_NUM
+#else
+#    define MAX_N_DACS 0  // No DAC, e.g. ESP32-S3
+#endif
+// IDF 6 dropped SOC_RMT_GROUPS; an undefined name here would silently count as
+// 0 and compile the RMT stepping type out
+#ifdef SOC_RMT_SUPPORTED
+#    define MAX_N_RMT 1
+#else
+#    define MAX_N_RMT 0
+#endif
 
 // The number that we support, regardless of how many the chip has
 #define MAX_N_I2SO 1
@@ -46,7 +58,11 @@ const int BAUD_RATE = 115200;
 
 #include "Logging.h"
 
+#include "wdt.h"  // configure_task_watchdog
+
 inline void platform_preinit() {
+    configure_task_watchdog();
+
 #if ESP_IDF_VERSION_MAJOR < 5
     disableCore0WDT();
 #else
@@ -63,11 +79,9 @@ inline void platform_preinit() {
     // exactly the bug found and fixed on ESP32-S3 (see
     // esp32/esp32s3/Platform.h): as of Arduino-ESP32 core 3.x / ESP-IDF 5.x,
     // subscribing the loop task this early tripped a real TWDT timeout --
-    // and killed the board -- during blocking network bring-up. This code
-    // path is currently unreachable on plain ESP32 (which is pinned to
-    // ESP-IDF 4.4, taking the branch above), but is fixed preemptively so it
-    // doesn't silently reintroduce that crash if plain ESP32 is ever moved
-    // to ESP-IDF 5.x, matching what already happened for S3.
+    // and killed the board -- during blocking network bring-up. Plain ESP32
+    // now builds with ESP-IDF 5.x too (pioarduino), so it takes this branch
+    // as well.
     if (esp_task_wdt_status(NULL) == ESP_OK) {
         esp_err_t err = esp_task_wdt_delete(NULL);  // NULL means current task
         if (err != ESP_OK) {
@@ -82,6 +96,10 @@ inline bool should_exit() {
 }
 
 #define USE_ARDUINO_I2C_DRIVER 0
+// ESP32 keeps the legacy I2C driver for now.  esp32/i2c.cpp's new-driver path
+// (USE_I2C_MASTER_DRIVER 1, needs IDF 5.4+) also works here, but costs about
+// 4.7K of flash, and the legacy driver is only removed in IDF 7.
+#define USE_I2C_MASTER_DRIVER 0
 
 inline BaseType_t xTaskCreateAffinitySet(TaskFunction_t      pvTaskCode,
                                          const char* const   pcName,

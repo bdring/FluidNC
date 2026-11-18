@@ -79,6 +79,9 @@ namespace WebUI {
                 disconnect_seen = false;
                 log_info_to(Console, "WiFi STA Connected");
                 break;
+            case ARDUINO_EVENT_WIFI_SCAN_DONE:
+                // Fired by every WiFi.scanNetworks() (e.g. ESP410 AP scan); nothing to do.
+                break;
             default:
                 log_debug_to(Console, "WiFi event: " << (int)event);
                 break;
@@ -177,7 +180,7 @@ namespace WebUI {
             }
 #    else
             wifi_sta_list_t station;
-            size_t          num_stations;
+            size_t          num_stations = 0;
 #        if ESP_IDF_VERSION_MAJOR < 5
             esp_netif_sta_list_t netif_sta_list;
             esp_wifi_ap_get_sta_list(&station);
@@ -373,17 +376,27 @@ namespace WebUI {
             return result;
         }
 
-        int32_t beginApListScan() override {
-            while (true) {
-                int32_t n = WiFi.scanComplete();
-                if (n >= 0) {
-                    return n;
-                }
-                if (n == WIFI_SCAN_FAILED) {
-                    WiFi.scanNetworks(true, false, false, 1000);
-                }
-                delay(1000);
+        void startApListScan() override {
+            if (WiFi.scanComplete() == WIFI_SCAN_FAILED) {
+                // async, hidden=false, passive=false, max milliseconds per channel
+                WiFi.scanNetworks(true, false, false, 1000);
             }
+        }
+
+        ApScanState apListScanState() override {
+            switch (WiFi.scanComplete()) {
+                case WIFI_SCAN_RUNNING:
+                    return ApScanState::Running;
+                case WIFI_SCAN_FAILED:
+                    return ApScanState::Failed;
+                default:
+                    return ApScanState::Done;
+            }
+        }
+
+        int32_t apListCount() override {
+            int16_t n = WiFi.scanComplete();
+            return n > 0 ? n : 0;
         }
 
         bool isApProtected(int index) const override { return WiFi.encryptionType(index) != WIFI_AUTH_OPEN; }

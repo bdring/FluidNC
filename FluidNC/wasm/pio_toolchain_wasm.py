@@ -53,6 +53,12 @@ link_flags = [
     # blocking main()/loop() -- JS instantiates the module, then calls an
     # exported start function that spawns FreeRTOS-emulated tasks as real
     # pthreads and returns immediately, keeping the browser main thread free.
+    #
+    # --no-entry: there is no main() to link against -- capture/main.cpp is
+    # excluded (see platformio.ini) and wasm_main.cpp only exports
+    # fluidnc_start(). Without this, emcc's default link expects a main
+    # symbol and fails with "undefined symbol: main".
+    "--no-entry",
     "-sPTHREAD_POOL_SIZE=8",
     "-sALLOW_MEMORY_GROWTH=1",
     "-sMODULARIZE=1",
@@ -78,43 +84,12 @@ for e in [env, projenv]:
     e.Replace(**toolchain)
     e.Append(CCFLAGS=pthread_flags + sdl_flags, LINKFLAGS=pthread_flags + sdl_flags + link_flags)
 
-# The Replace() above only reaches `env`/`projenv` themselves -- lib_deps
-# (lvgl, json-streaming-parser) are compiled through PlatformIO's own
-# LibBuilder objects, each holding an *already-cloned* copy of env taken
-# before this script ever runs (SCons Clone() copies CC/CXX as plain
-# dict-value reassignment, so a later Replace() on the parent env is
-# invisible to a clone taken earlier -- confirmed empirically: without
-# this block, lib_deps compiled with the host's real gcc/g++, producing
-# native Mach-O/ELF objects wasm-ld then silently dropped from the link
-# with a "neither Wasm object file nor LLVM bitcode" warning instead of
-# hard-failing, since nothing yet referenced their symbols).
-#
-# Shadow gcc/g++/cc/c++/ar/ranlib on PATH instead, since PATH resolution
-# happens at each individual Popen() call, not at env-clone time -- so it
-# reaches every already-cloned LibBuilder env too, with no dependency on
-# SCons's env/clone internals at all.
-import os
-import stat
-
-shim_dir = os.path.join(env.subst("$PROJECT_BUILD_DIR"), "wasm_toolchain_shim")
-os.makedirs(shim_dir, exist_ok=True)
-for shim_name, real_tool in (
-    ("gcc", "emcc"),
-    ("cc", "emcc"),
-    ("g++", "em++"),
-    ("c++", "em++"),
-    ("ar", "emar"),
-    ("ranlib", "emranlib"),
-):
-    shim_path = os.path.join(shim_dir, shim_name)
-    with open(shim_path, "w") as f:
-        f.write("#!/bin/sh\nexec {} \"$@\"\n".format(real_tool))
-    os.chmod(shim_path, os.stat(shim_path).st_mode | stat.S_IEXEC | stat.S_IXGRP | stat.S_IXOTH)
-
-for e in [env, projenv]:
-    if e is None:
-        continue
-    e["ENV"]["PATH"] = shim_dir + os.pathsep + e["ENV"]["PATH"]
+# Library builders (lib_deps, e.g. ESPAsyncWebServer) clone
+# env before this post-script runs, so the swap above doesn't reach them and
+# they would silently compile with the host compiler.  Swap each one too.
+for lb in env.GetLibBuilders():
+    lb.env.Replace(**toolchain)
+    lb.env.Append(CCFLAGS=pthread_flags + sdl_flags)
 
 # PROGSUFFIX gets reset to "" downstream by the native platform's own
 # builder setup (unix binaries have no suffix), so the link step still

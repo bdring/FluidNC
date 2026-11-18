@@ -8,6 +8,7 @@ idf_component_register(SRCS AssertionFailed.cpp
                             localfs.cpp
                             nvs.cpp
                             PwmPin.cpp
+                            random.cpp
                             restart.cpp
                             sdspi.cpp
                             spi.cpp
@@ -36,6 +37,11 @@ idf_component_register(SRCS AssertionFailed.cpp
                        REQUIRES esp_driver_uart driver fatfs vfs spiffs esp_driver_sdspi esp_timer arduino-esp32 nvs_flash esp_driver_gpio mbedtls esp_tinyusb
                        PRIV_REQUIRES espcoredump
                        WHOLE_ARCHIVE)
+
+target_link_options(${COMPONENT_LIB} PUBLIC
+    "-Wl,--wrap=esp_core_dump_init"
+    "-Wl,--wrap=esp_core_dump_write"
+)
 
 # USB Host mode: VCP components for ESP32-S3 (YAML config selects mode at runtime).
 # For PlatformIO builds this block is not reached (PlatformIO manages its own build).

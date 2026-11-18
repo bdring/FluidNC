@@ -1,12 +1,17 @@
 // Copyright (c) 2014 Luc Lebosse. All rights reserved.
 // Use of this source code is governed by a GPLv3 license that can be found in the LICENSE file.
 
+#include "Platform.h"  // HOSTED
 #include "Machine/MachineConfig.h"
 #include "Serial.h"    // is_realtime_command()
 #include "Settings.h"  // settings_execute_line()
 #include "Error.h"     // ErrorException
 
 #include "WebUIServer.h"
+
+#if !HOSTED
+#    include "WifiScanAsync.h"  // beginAsyncWifiScan(), pollAsyncWifiScan()
+#endif
 
 #include "Driver/fluidnc_mdns.h"
 #include "NetSettings.h"
@@ -31,6 +36,8 @@
 #include "JSONEncoder.h"
 
 #include "HashFS.h"
+#include "Driver/watchdog.h"  // WatchdogSuspend
+#include "Driver/random.h"    // random_u32
 #include <cstdio>
 #include <list>
 #include <algorithm>
@@ -40,6 +47,17 @@
 
 #include <AsyncTCP.h>
 #include "WebDAV.h"
+#include "UiDir.h"
+
+// Upper bound on concurrent WebSocket clients. Each client carries a WSChannel
+// (line-assembly std::string) plus an AsyncWebSocket send queue of up to
+// WS_MAX_QUEUED_MESSAGES malloc'd frames, so this directly bounds WS heap use.
+// AsyncWebSocket's own default (DEFAULT_MAX_WS_CLIENTS) is 8; a CNC realistically
+// needs a browser plus a pendant or phone. cleanupClients() evicts the oldest
+// when the count exceeds this.
+#ifndef WEBUI_MAX_WS_CLIENTS
+#    define WEBUI_MAX_WS_CLIENTS 4
+#endif
 
 #ifdef HAVE_DNS
 namespace WebUI {
@@ -200,6 +218,10 @@ namespace {
         AsyncWebServerResponse* response = request->beginChunkedResponse(
             asyncsrv::T_application_json,
             [state](uint8_t* buffer, size_t maxLen, size_t total) mutable -> size_t {
+                // Runs on async_tcp, which the task watchdog watches.  Walking a
+                // directory on a slow or failing card can take a long time, and
+                // rebooting mid-listing helps nobody.
+                feed_watchdog();
                 (void)total;
 
                 size_t written = 0;
@@ -261,10 +283,36 @@ namespace WebUI {
     const int         MAX_AUTH_IP          = 10;
 #endif
     FileStream* WebUI_Server::_uploadFile = nullptr;
+    uint32_t    WebUI_Server::_uploadGeneration = 0;
     std::string WebUI_Server::_uploadPath = "";  // Store upload directory path for listing
+    uintmax_t   WebUI_Server::_uploadBudget     = UINTMAX_MAX;
+    uintmax_t   WebUI_Server::_uploadWritten    = 0;
 
-    EnumSetting *http_enable, *http_block_during_motion;
-    IntSetting*  http_port;
+    EnumSetting *  http_enable, *http_block_during_motion;
+    IntSetting*    http_port;
+
+    // The value of the named cookie, or empty
+    std::string getCookie(AsyncWebServerRequest* request, std::string_view name) {
+        if (!request->hasHeader("Cookie")) {
+            return "";
+        }
+        std::string_view cookies = request->getHeader("Cookie")->value().c_str();
+        while (!cookies.empty()) {
+            auto             pos    = cookies.find(';');
+            std::string_view cookie = cookies.substr(0, pos);
+            while (!cookie.empty() && cookie[0] == ' ') {
+                cookie.remove_prefix(1);
+            }
+            if (cookie.size() > name.size() && cookie[name.size()] == '=' && cookie.substr(0, name.size()) == name) {
+                return std::string(cookie.substr(name.size() + 1));
+            }
+            if (pos == std::string_view::npos) {
+                break;
+            }
+            cookies.remove_prefix(pos + 1);
+        }
+        return "";
+    }
 
     WebUI_Server::~WebUI_Server() {
         deinit();
@@ -280,6 +328,7 @@ namespace WebUI {
                                                    "HTTP/BlockDuringMotion",
                                                    DEFAULT_HTTP_BLOCKED_DURING_MOTION,
                                                    &onoffOptions);
+        UiDir::init();
 
         _setupdone = false;
 
@@ -299,6 +348,8 @@ namespace WebUI {
         _headerFilter->keep("Cookie");
         _headerFilter->keep("If-None-Match");
         _headerFilter->keep("User-Agent");
+        // A chunked PUT under /ui has a body even with no Content-Length
+        _headerFilter->keep("Transfer-Encoding");
 
         //For websockets we need to keep these headers, otherwise this wouldn't work!
         _headerFilter->keep("Upgrade");
@@ -346,6 +397,9 @@ namespace WebUI {
         //trick to catch command line on "/" before file being processed
         _webserver->on("/", HTTP_ANY, handle_root);
 
+        // WebUIs in HTTP/UIDir
+        UiDir::addHandlers(_webserver, _socket_server);
+
         //Page not found handler
         _webserver->onNotFound(handle_not_found);
 
@@ -384,13 +438,15 @@ namespace WebUI {
             //do not forget the / at the end
             _webserver->on("/fwlink/", HTTP_ANY, handle_root);
         }
-        Mdns::add("_http", "_tcp", _port);
 #endif
+        Mdns::add("_http", "_tcp", _port);
 
         log_info("HTTP started on port " << WebUI::http_port->get());
         //start webserver
         _webserver->begin();
 
+        UiDir::announce();  // Tell HashFS about the WebUI directory
+        HashFS::enable(true);
         HashFS::hash_all();
 
         _setupdone = true;
@@ -398,12 +454,11 @@ namespace WebUI {
 
     void WebUI_Server::deinit() {
         _setupdone = false;
+        HashFS::enable(false);
 
         //        SSDP.end();
 
-#ifdef HAVE_DNS
-        WMB Mdns::remove("_http", "_tcp");
-#endif
+        Mdns::remove("_http", "_tcp");
 
         if (_socket_server) {
             delete _socket_server;
@@ -435,21 +490,13 @@ namespace WebUI {
 #endif
     }
 
+    // A WebUI under /ui that uses relative URLs for its WebSocket and
+    // commands gets a uiSession cookie scoped to its own directory, so its
+    // channels are separate from those of other WebUIs in the same browser.
+    // Otherwise, the browser-wide sessionId cookie identifies the session.
     std::string WebUI_Server::getSessionCookie(AsyncWebServerRequest* request) {
-        if (request->hasHeader("Cookie")) {
-            std::string cookies = request->getHeader("Cookie")->value().c_str();
-
-            int pos = cookies.find("sessionId=");
-            if (pos != std::string::npos) {
-                int pos2 = cookies.find(";", pos);
-                auto start = pos + strlen("sessionId=");
-                if (pos2 == std::string::npos) {
-                    return cookies.substr(start);
-                }
-                return cookies.substr(start, pos2 - start);
-            }
-        }
-        return "";
+        auto session = getCookie(request, "uiSession");
+        return session.empty() ? getCookie(request, "sessionId") : session;
     }
 
     std::string WebUI_Server::getWebSocketSession(AsyncWebServerRequest* request, AsyncWebSocketClient* client) {
@@ -459,26 +506,45 @@ namespace WebUI {
         return getSessionCookie(request);
     }
 
+    // Session IDs must differ between clients, so draw them from the platform
+    // entropy source rather than from rand() reseeded with the wall-clock
+    // second, which gave every client that loaded a page in the same second
+    // the same cookie.
     static void get_random_string(char* str, unsigned int len) {
-        unsigned int i;
-
-        // reseed the random number generator
-        srand(time(NULL));
-
-        for (i = 0; i < len; i++) {
-            // Add random printable ASCII char
-            str[i] = (rand() % ('A' - 'Z')) + 'A';
+        static const char alphabet[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
+        for (unsigned int i = 0; i < len; i++) {
+            str[i] = alphabet[random_u32() % (sizeof(alphabet) - 1)];
         }
-        str[i] = '\0';
+        str[len] = '\0';
     }
-    // Send a file, either the specified path or path.gz
-    bool WebUI_Server::myStreamFile(AsyncWebServerRequest* request, const char* path, bool download, bool setSession) {
-        std::error_code ec;
-        FluidPath       fpath { path, LocalFS, ec };
-        if (ec) {
-            return false;
-        }
 
+    // Set the browser-wide session cookie if it is missing, and for a WebUI
+    // under /ui, that WebUI's own session cookie.  The explicit Path keeps
+    // sessionId from defaulting to the directory of a /ui page.
+    static void addSessionCookies(AsyncWebServerRequest* request, AsyncWebServerResponse* response, const char* uiName) {
+        char session[17];
+        if (getCookie(request, "sessionId").empty()) {
+            get_random_string(session, sizeof(session) - 1);
+            response->addHeader("Set-Cookie", ("sessionId=" + std::string(session) + "; Path=/").c_str(), false);
+        }
+        if (uiName && getCookie(request, "uiSession").empty()) {
+            get_random_string(session, sizeof(session) - 1);
+            response->addHeader("Set-Cookie", ("uiSession=" + std::string(session) + "; Path=/ui/" + uiName + "/").c_str(), false);
+        }
+    }
+
+    // Send a file, either the specified path or path.gz
+    bool WebUI_Server::myStreamFile(AsyncWebServerRequest* request,
+                                    const char*            path,
+                                    bool                   download,
+                                    bool                   setSession,
+                                    const char*            uiName,
+                                    std::function<void()>  onDone) {
+        if (onDone) {
+            // Whatever is sent - a file, a 304, a refusal - or the caller's
+            // reply if this returns false.  A file response replaces it below.
+            request->onDisconnect(onDone);
+        }
         bool acceptGz = false;
         if (request->hasHeader("Accept-Encoding")) {
             auto encodings = std::string(request->getHeader("Accept-Encoding")->value().c_str());
@@ -497,10 +563,12 @@ namespace WebUI {
         // This can make it hard to debug ISR IRAM problems, because the easiest
         // way to trigger such problems is to refresh WebUI during motion.
         if (http_block_during_motion->get() && inMotionState()) {
-            // Check to see if we have a cached hash of the file that can be retrieved without accessing FLASH
-            hash = HashFS::hash(fpath, true);
+            // Check to see if we have a cached hash of the file that can be retrieved without accessing FLASH.
+            // Use the canonical name rather than a FluidPath, whose constructor would mount an SD card.
+            std::filesystem::path cpath { FluidPath::canonPath(path, LocalFS) };
+            hash = HashFS::hash(cpath, true);
             if (!hash.length() && acceptGz) {
-                std::filesystem::path gzpath(fpath);
+                std::filesystem::path gzpath(cpath);
                 gzpath += ".gz";
                 hash = HashFS::hash(gzpath, true);
             }
@@ -515,6 +583,12 @@ namespace WebUI {
             return true;
         }
 
+        std::error_code ec;
+        FluidPath       fpath { path, LocalFS, ec };
+        if (ec) {
+            return false;
+        }
+
         // Check for browser cache match
         hash = HashFS::hash(fpath);
         if (!hash.length() && acceptGz) {
@@ -524,22 +598,18 @@ namespace WebUI {
         }
         if (hash.length() && request->hasHeader("If-None-Match") &&
             std::string(request->getHeader("If-None-Match")->value().c_str()) == hash) {
-            if (setSession && getSessionCookie(request) == "") {
-                char session[9];
-                get_random_string(session, sizeof(session) - 1);
-                AsyncWebServerResponse* response = request->beginResponse(304);
-                response->addHeader("Set-Cookie", ("sessionId=" + std::string(session)).c_str());
-                request->send(response);
-            } else {
-                request->send(304);
+            AsyncWebServerResponse* response = request->beginResponse(304);
+            if (setSession) {
+                addSessionCookies(request, response, uiName);
             }
+            request->send(response);
             return true;
         }
 
         bool        isGzip = false;
         FileStream* file   = NULL;
         try {
-            file = new FileStream(fpath, "r", LocalFS);
+            file = new FileStream(fpath, "r");
         } catch (const ErrorException& err) {
             if (acceptGz) {
                 try {
@@ -560,6 +630,7 @@ namespace WebUI {
                     request->client()->close();
                     return 0;  //RESPONSE_TRY_AGAIN; // This only works for ChunkedResponse
                 }
+                feed_watchdog();
                 if (total >= file->size() || request->method() != HTTP_GET) {
                     file = nullptr;
                     return 0;
@@ -572,12 +643,15 @@ namespace WebUI {
                 return actual;  // Return actual bytes read, not requested bytes
             });
 
-        request->onDisconnect([request, file]() { delete file; });
+        request->onDisconnect([file, onDone]() {
+            delete file;
+            if (onDone) {
+                onDone();
+            }
+        });
 
-        if (setSession && getSessionCookie(request) == "") {
-            char session[9];
-            get_random_string(session, sizeof(session) - 1);
-            response->addHeader("Set-Cookie", ("sessionId=" + std::string(session)).c_str());
+        if (setSession) {
+            addSessionCookies(request, response, uiName);
         }
         if (download) {
             response->addHeader("Content-Disposition", "attachment");
@@ -637,11 +711,15 @@ namespace WebUI {
         const char* fetch_mode = request->hasHeader("Sec-Fetch-Mode") ? request->getHeader("Sec-Fetch-Mode")->value().c_str() : "";
         const char* fetch_dest = request->hasHeader("Sec-Fetch-Dest") ? request->getHeader("Sec-Fetch-Dest")->value().c_str() : "";
         const char* fetch_site = request->hasHeader("Sec-Fetch-Site") ? request->getHeader("Sec-Fetch-Site")->value().c_str() : "";
+        bool forceFallback = request->hasParam("forcefallback") && request->getParam("forcefallback")->value() == "yes";
+        if (!forceFallback && UiDir::redirectToDefault(request)) {
+            return;
+        }
         auto session = getSessionCookie(request);
         if (!session.empty()) {
             WSChannels::closeSessionChannels(session);
         }
-        if (!(request->hasParam("forcefallback") && request->getParam("forcefallback")->value() == "yes")) {
+        if (!forceFallback) {
             if (myStreamFile(request, "index.html", false, true)) {
                 return;
             }
@@ -717,13 +795,24 @@ namespace WebUI {
             request->send(503, "text/plain", "Try again when not moving\n");
             return;
         }
+#if !HOSTED
+        // A WiFi AP scan is slow; run it asynchronously so it does not stall
+        // the command task or trip the connection watchdog.  The response is
+        // sent later from poll() -> pollAsyncWifiScan().
+        if (request->method() == HTTP_GET && beginAsyncWifiScan(request, cmd)) {
+            return;
+        }
+#endif
         char line[256];
         strncpy(line, cmd, 255);
         AsyncWebServerResponse* response;
         if (request->method() == HTTP_GET) {
             WebClient* webClient = new WebClient();
             webClient->attachWS(silent);
-            webClient->executeCommandBackground(line);
+            webClient->deliverCommand(line);
+            // Registered like any other channel; the polling task picks up the
+            // queued command line and runs it through execute_line().
+            allChannels.registration(webClient);
             response = request->beginChunkedResponse("", [webClient, request](uint8_t* buffer, size_t maxLen, size_t total) mutable -> size_t {
                 // The method can change before the end... not good
                 //if(request->method() != HTTP_GET)
@@ -736,9 +825,10 @@ namespace WebUI {
             // We rely on AsyncWebServer to take care of that
             request->onDisconnect([webClient]() {
                 webClient->detachWS();
-                allChannels.kill(webClient);
-                // Should not delete, kill() takes care of that
-                //delete webClient;
+                // Should not delete here, kill() takes care of that once no refs remain
+                if (!allChannels.kill(webClient)) {
+                    log_error("Could not queue HTTP command channel for deletion, leaking it");
+                }
             });
         } else
             response = request->beginResponse(200, "", "");
@@ -1028,22 +1118,47 @@ namespace WebUI {
         delay(100);
     }
 
+    // WebUI sends a part's size as path + name + "S", but a part's filename can
+    // arrive without the directory, which is given separately in the "path"
+    // field.  Put it back from there, or the size is never found - which skips
+    // the up-front free-space check - and the file lands in the root.  A name
+    // that already starts with "/" is used as-is.
+    static std::string uploadFullName(AsyncWebServerRequest* request, const String& filename) {
+        if (filename.startsWith("/") || !request->hasParam("path", true)) {
+            return filename.c_str();
+        }
+        std::string fullname(request->getParam("path", true)->value().c_str());
+        if (fullname.empty() || fullname.back() != '/') {
+            fullname += '/';
+        }
+        return fullname + filename.c_str();
+    }
+
+    // ESP3D-WEBUI and WebUI-mm's file manager send the size as path + name + "S";
+    // WebUI-mm's extension upload sends it as name + "S" with no path.  Try the
+    // full name first, then the bare one.  0 means no size was declared.
+    // strtoull rather than String::toInt(), which stops at 2 GiB.
+    static uintmax_t uploadFileSize(AsyncWebServerRequest* request, const std::string& fullname, const String& filename) {
+        for (const std::string& name : { fullname, std::string(filename.c_str()) }) {
+            std::string sizeargname = name + "S";
+            if (request->hasParam(sizeargname.c_str(), true)) {
+                return strtoull(request->getParam(sizeargname.c_str(), true)->value().c_str(), nullptr, 10);
+            }
+        }
+        return 0;
+    }
+
     //LocalFS files uploader handle
     void WebUI_Server::fileUpload(
         AsyncWebServerRequest* request, const Volume& fs, String filename, size_t index, uint8_t* data, size_t len, bool final) {
+        std::string fullname = uploadFullName(request, filename);
         if (!index) {
-            std::string sizeargname(filename.c_str());
-            sizeargname += "S";
-            size_t filesize = request->hasParam(sizeargname.c_str()) ? request->getParam(sizeargname.c_str())->value().toInt() : 0;
-            uploadStart(request, filename.c_str(), filesize, fs);
+            uploadStart(request, fullname.c_str(), uploadFileSize(request, fullname, filename), fs);
         }
         if (_upload_status == UploadStatus::ONGOING) {
             uploadWrite(request, data, len);
             if (final) {
-                std::string sizeargname(filename.c_str());
-                sizeargname += "S";
-                size_t filesize = request->hasParam(sizeargname.c_str()) ? request->getParam(sizeargname.c_str())->value().toInt() : 0;
-                uploadEnd(request, filesize);
+                uploadEnd(request, uploadFileSize(request, fullname, filename));
             }
         } else {
             uploadStop();
@@ -1245,7 +1360,14 @@ namespace WebUI {
             }
         }
 
+        // Mounting happens here, and a card that cannot be read - failing, or
+        // formatted as exFAT, which this build of FATFS does not support - can
+        // take a long time to give up.  This runs on the watchdog-watched
+        // async_tcp task, so an unreadable card used to reboot the controller
+        // repeatedly instead of simply reporting that there is no usable card.
+        feed_watchdog();
         FluidPath fpath { path, fs, ec };
+        feed_watchdog();
         if (ec) {
             sendJSON(request, 200, "{\"status\":\"No SD card\"}");
             return;
@@ -1266,17 +1388,25 @@ namespace WebUI {
             } else if (action == "deletedir") {
                 stdfs::path dirpath { fpath / filename };
                 log_debug("Deleting directory " << dirpath.string().c_str());
-                size_t count = stdfs::remove_all(dirpath, ec);
+                size_t count;
+                {
+                    // remove_all walks the whole tree with no place to feed the
+                    // watchdog, and this runs on the watched async_tcp task.
+                    WatchdogSuspend wdt_off;
+                    count = stdfs::remove_all(dirpath, ec);
+                }
                 if (count > 0) {
                     sstatus = filename + " deleted";
-                    HashFS::report_change();
+                    HashFS::delete_file(dirpath);
                 } else {
                     log_debug("remove_all returned " << count);
                     sstatus = "Cannot delete ";
                     sstatus += filename + " " + ec.message();
                 }
             } else if (action == "createdir") {
-                if (stdfs::create_directory(fpath / filename, ec)) {
+                // Parents too, so that a WebUI can be added before
+                // HTTP/UIDir itself exists
+                if (stdfs::create_directories(fpath / filename, ec)) {
                     sstatus = filename + " created";
                     HashFS::report_change();
                 } else {
@@ -1316,8 +1446,31 @@ namespace WebUI {
     }
 
     // File upload
-    void WebUI_Server::uploadStart(AsyncWebServerRequest* request, const char* filename, size_t filesize, const Volume& fs) {
+    void WebUI_Server::uploadStart(AsyncWebServerRequest* request, const char* filename, uintmax_t filesize, const Volume& fs) {
         std::error_code ec;
+
+        // An upload that never finished leaves its file open.  The onDisconnect
+        // handler installed below normally closes it, but if that callback is
+        // missed for any reason the descriptor stays held for the rest of the
+        // session, and with only two SD descriptors that blocks every later
+        // upload until the board is restarted.  Reclaim it here as well:
+        // whatever it belonged to cannot still be running, because a new upload
+        // is starting and only one is tracked at a time.
+        if (_uploadFile) {
+            log_info("Reclaiming a previous upload that was never closed");
+            // Copy the FluidPath rather than slicing it to a plain path: it
+            // carries the SD mount, and deleting the stream can otherwise drop
+            // the last reference and unmount the card before remove() runs.
+            FluidPath stranded = _uploadFile->fpath();
+            delete _uploadFile;
+            _uploadFile = nullptr;
+            // What it left behind is a partial file.  Half a GCode file is
+            // worse than none - it will run, and stop somewhere arbitrary - so
+            // drop it rather than leave it to be found later.
+            std::error_code rec;
+            stdfs::remove(stranded, rec);
+            HashFS::delete_file(stranded);
+        }
 
         FluidPath fpath { filename, fs, ec };
         if (ec) {
@@ -1334,24 +1487,123 @@ namespace WebUI {
             _uploadPath = "";  // Root directory
         }
 
+        // LittleFS needs blocks beyond the file's own size for metadata and
+        // copy-on-write, so "available" overstates what a write can use.  Keep a
+        // reserve: when littlefs does run out, the build we link panics with a
+        // divide by zero in its out-of-space log message instead of returning
+        // an error, taking the controller down in the middle of the upload.
+        // Four blocks of 4096 bytes, the fixed LittleFS block size on ESP32
+        // (one flash sector); revisit if the block size ever changes.  SD
+        // runs out with an ordinary write error, so it needs no reserve.
+        static constexpr size_t UPLOAD_SPACE_RESERVE = 4 * 4096;
+        const size_t            reserve              = &fs == &LocalFS ? UPLOAD_SPACE_RESERVE : 0;
+
+        // The free count reads the mounted driver directly, so it fails only
+        // when the volume is in trouble - no state to start writing into
+        // without knowing how far is safe.
         auto space = stdfs::space(fpath, ec);
-        if (!ec && filesize && filesize > space.available) {
-            // If the file already exists, maybe there will be enough space
-            // when we replace it.
-            auto existing_size = stdfs::file_size(fpath, ec);
-            if (ec || (filesize > (space.available + existing_size))) {
+        if (ec) {
+            _upload_status = UploadStatus::FAILED;
+            log_info("Upload cannot determine free space");
+            pushError(request, ESP_ERROR_UPLOAD, "Upload rejected, cannot determine free space");
+            return;
+        }
+
+        // Refuse a declared size that can never fit, even counting what
+        // replacing an existing file would give back, before touching that
+        // file.  Subtracting the reserve, rather than adding it to filesize,
+        // keeps a bogus filesize from wrapping past the comparison.
+        std::error_code size_ec;
+        auto            existing_size = stdfs::file_size(fpath, size_ec);
+        bool            replacing     = !size_ec;
+        auto            reclaimable   = space.available + (replacing ? existing_size : 0);
+        if (reclaimable < reserve || filesize > reclaimable - reserve) {
+            _upload_status = UploadStatus::FAILED;
+            log_info("Upload not enough space");
+            pushError(request, ESP_ERROR_NOT_ENOUGH_SPACE, "Upload rejected, not enough space");
+            return;
+        }
+
+        // Remove a file being replaced before opening the new one, and measure
+        // the budget after that.  On LittleFS, opening with "w" does not free
+        // the old file's blocks: the on-disk metadata keeps referencing them
+        // until the new file is closed, so counting them as free let a large
+        // replacement run the filesystem dry.  On FAT, "w" truncates on open,
+        // so the old contents are gone once the upload starts either way.
+        if (replacing) {
+            stdfs::remove(fpath, ec);
+            if (ec) {
                 _upload_status = UploadStatus::FAILED;
-                log_info("Upload not enough space");
-                pushError(request, ESP_ERROR_NOT_ENOUGH_SPACE, "Upload rejected, not enough space");
+                log_info("Upload cannot replace existing file");
+                pushError(request, ESP_ERROR_FILE_CREATION, "Upload rejected, cannot replace existing file");
+                return;
+            }
+            HashFS::delete_file(fpath);
+            space = stdfs::space(fpath, ec);
+            if (ec) {
+                _upload_status = UploadStatus::FAILED;
+                log_info("Upload cannot determine free space");
+                pushError(request, ESP_ERROR_UPLOAD, "Upload rejected, cannot determine free space");
                 return;
             }
         }
+        if (space.available < reserve || filesize > space.available - reserve) {
+            _upload_status = UploadStatus::FAILED;
+            log_info("Upload not enough space");
+            pushError(request, ESP_ERROR_NOT_ENOUGH_SPACE, "Upload rejected, not enough space");
+            return;
+        }
+
+        // The budget is enforced as the data arrives (uploadWrite), so it
+        // holds whether or not the client declared a size and whether or not
+        // the declared size was honest.  It is measured once, so it guards
+        // against the upload itself, not against something else writing to
+        // the same volume meanwhile; the reserve absorbs small writes such as
+        // a settings save, nothing more.
+        _uploadBudget  = space.available - reserve;
+        _uploadWritten = 0;
 
         if (_upload_status != UploadStatus::FAILED) {
             //Create file for writing
             try {
                 _uploadFile    = new FileStream(fpath, "w");
                 _upload_status = UploadStatus::ONGOING;
+
+                // The upload handler is only called while chunks are arriving.
+                // If the client goes away mid-transfer - the browser cancels, or
+                // the connection drops - it is never called again, so neither
+                // uploadEnd() nor uploadStop() runs, and the open file is
+                // stranded.  There are only two SD file descriptors and a
+                // running job holds one, so a single abandoned upload makes
+                // every later upload fail with "no free file descriptors" until
+                // the board is restarted.
+                //
+                // Identify this upload by generation, not by pointer.  By the
+                // time the callback runs a later upload may be in progress, and
+                // tearing that one down would be worse than the leak - and the
+                // pointer cannot tell them apart, because the allocator readily
+                // returns the just-freed block for the next upload's stream.
+                const uint32_t thisUpload = ++_uploadGeneration;
+                request->onDisconnect([thisUpload]() {
+                    if (!_uploadFile || _uploadGeneration != thisUpload) {
+                        return;  // already finished, or superseded by a later upload
+                    }
+                    log_info("Upload aborted - discarding partial file");
+                    // Hold the FluidPath, not a sliced std::filesystem::path:
+                    // it carries the SD mount, and deleting the stream can
+                    // otherwise unmount the card before remove() runs, leaving
+                    // the partial file exactly where it was meant to be removed.
+                    FluidPath filepath = _uploadFile->fpath();
+                    delete _uploadFile;
+                    _uploadFile    = nullptr;
+                    _upload_status = UploadStatus::FAILED;
+                    _uploadPath.clear();
+                    // A half-written file is worse than none, particularly for
+                    // GCode, so drop it as uploadCheck() would have.
+                    std::error_code ec;
+                    stdfs::remove(filepath, ec);
+                    HashFS::delete_file(filepath);
+                });
             } catch (const ErrorException& err) {
                 _uploadFile    = nullptr;
                 _upload_status = UploadStatus::FAILED;
@@ -1361,11 +1613,35 @@ namespace WebUI {
         }
     }
 
+    // Chunks arrive at roughly the TCP segment size, so delaying on every one
+    // costs about a millisecond per kilobyte -- seconds on a large file.
+    // Bound the gap by elapsed time rather than by a chunk count: how long a
+    // chunk takes to write is a property of the card, so a fixed count can run
+    // arbitrarily long on a slow one, which is exactly the case this path has
+    // to survive.  Time keeps the yield interval the same on any card.
+    static constexpr uint32_t UPLOAD_YIELD_INTERVAL_MS = 20;
+
     void WebUI_Server::uploadWrite(AsyncWebServerRequest* request, uint8_t* buffer, size_t length) {
-        delay_ms(1);
+        static uint32_t last_yield = 0;
+        uint32_t        now        = millis();
+        if ((uint32_t)(now - last_yield) >= UPLOAD_YIELD_INTERVAL_MS) {
+            last_yield = now;
+            delay_ms(1);
+        }
         if (_uploadFile && _upload_status == UploadStatus::ONGOING) {
+            // Stop before the filesystem runs out rather than at it - on
+            // LittleFS running out is a panic, not an error.
+            if (length > _uploadBudget - _uploadWritten) {
+                discardUploadFile();
+                _upload_status = UploadStatus::FAILED;
+                log_info("Upload failed - not enough space");
+                pushError(request, ESP_ERROR_NOT_ENOUGH_SPACE, "Upload failed, not enough space");
+                return;
+            }
             //no error write post data
-            if (length != _uploadFile->write(buffer, length)) {
+            if (length == _uploadFile->write(buffer, length)) {
+                _uploadWritten += length;
+            } else {
                 _upload_status = UploadStatus::FAILED;
                 log_info("Upload failed - file write failed");
                 pushError(request, ESP_ERROR_FILE_WRITE, "File write failed");
@@ -1377,34 +1653,68 @@ namespace WebUI {
         }
     }
 
-    void WebUI_Server::uploadEnd(AsyncWebServerRequest* request, size_t filesize) {
+    void WebUI_Server::uploadEnd(AsyncWebServerRequest* request, uintmax_t filesize) {
         //if file is open close it
         if (_uploadFile) {
             //            delete _uploadFile;
             // _uploadFile = nullptr;
 
             std::string pathname = _uploadFile->fpath();
-            delete _uploadFile;
-            _uploadFile = nullptr;
+
+            // Take the reference to the volume before closing the file, so the
+            // mount count never drops to zero here.  Re-establishing it after
+            // the close costs a full card re-initialization, and when heap is
+            // tight it can fail outright -- which would discard a file that had
+            // in fact been written successfully.
+            //
+            // Copying the file's own FluidPath shares its mount state, so it
+            // holds that reference without re-resolving the path.  (Building
+            // a new FluidPath from the resolved string re-applied the volume
+            // prefix, which is harmless with ESP32's absolute "/littlefs" but
+            // doubled the relative "native_localfs" prefix on native ports.)
+            FluidPath filepath = _uploadFile->fpath();
+
+            // Ask whether the data actually landed.  write() fills a stdio
+            // buffer and reports success for bytes that have not been written
+            // yet, so a filesystem that fills up mid-upload is not visible
+            // until this flush.  Ignoring it produced a file that stopped
+            // half way while the browser was told the upload succeeded.
+            bool written_completely = _uploadFile->close();
+            if (!written_completely) {
+                _upload_status = UploadStatus::FAILED;
+                log_info("Upload failed - could not write the whole file");
+                pushError(request, ESP_ERROR_FILE_WRITE, "Upload failed, file not completely written");
+                // A truncated file is worse than none: half a preferences.json
+                // is not something WebUI can read back.
+                discardUploadFile();
+                return;
+            }
+
             log_debug("pathname " << pathname);
 
-            FluidPath filepath { pathname, LocalFS };
-
-            HashFS::rehash_file(filepath);
-
-            // Check size
+            // Check size.  The stream is closed but kept until here, so a
+            // mismatch is discarded the same way as every other failure.
             if (filesize) {
-                size_t actual_size;
-                try {
-                    actual_size = stdfs::file_size(filepath);
-                } catch (const ErrorException& err) { actual_size = 0; }
+                // file_size() throws std::filesystem_error, which an
+                // ErrorException handler does not catch: use the error_code form.
+                std::error_code size_ec;
+                uintmax_t       actual_size = stdfs::file_size(filepath, size_ec);
+                if (size_ec) {
+                    actual_size = 0;
+                }
 
                 if (filesize != actual_size) {
                     _upload_status = UploadStatus::FAILED;
                     pushError(request, ESP_ERROR_UPLOAD, "File upload mismatch");
                     log_info("Upload failed - size mismatch - exp " << filesize << " got " << actual_size);
+                    // Not the file the client sent, so do not leave it to be run.
+                    discardUploadFile();
+                    return;
                 }
             }
+            delete _uploadFile;
+            _uploadFile = nullptr;
+            HashFS::rehash_file(filepath);
         } else {
             _upload_status = UploadStatus::FAILED;
             log_info("Upload failed - file not open");
@@ -1422,28 +1732,37 @@ namespace WebUI {
         _uploadPath.clear();  // Clear stored upload path on failure
         if (_uploadFile) {
             log_info("Upload cancelled");
-            std::filesystem::path filepath = _uploadFile->fpath();
-            delete _uploadFile;
-            _uploadFile = nullptr;
-            HashFS::rehash_file(filepath);
+            discardUploadFile();
         }
     }
     void WebUI_Server::uploadCheck(AsyncWebServerRequest* request) {
-        std::error_code error_code;
         if (_upload_status == UploadStatus::FAILED) {
             cancelUpload(request);
             if (_uploadFile) {
-                std::filesystem::path filepath = _uploadFile->fpath();
-                delete _uploadFile;
-                _uploadFile = nullptr;
-                stdfs::remove(filepath, error_code);
-                HashFS::rehash_file(filepath);
+                discardUploadFile();
             }
         }
     }
 
+    // Close the upload's file and remove it - a partial upload is worse than
+    // none, particularly for GCode.  Hold the FluidPath, not a sliced
+    // std::filesystem::path: it carries the SD mount, and deleting the stream
+    // can otherwise drop the last reference and unmount the card before
+    // remove() runs, leaving the file where it was meant to be removed.
+    void WebUI_Server::discardUploadFile() {
+        FluidPath filepath = _uploadFile->fpath();
+        delete _uploadFile;
+        _uploadFile = nullptr;
+        std::error_code ec;
+        stdfs::remove(filepath, ec);
+        HashFS::delete_file(filepath);
+    }
+
     void WebUI_Server::poll() {
         static uint32_t start_time = millis();
+#if !HOSTED
+        pollAsyncWifiScan();
+#endif
 #ifdef HAVE_DNS
         if (WiFi.getMode() == WIFI_AP) {
             dnsServer.processNextRequest();
@@ -1455,10 +1774,18 @@ namespace WebUI {
         }
         if ((millis() - start_time) > 10000) {
             uint32_t heapsize = xPortGetFreeHeapSize();
+#if !HOSTED
             log_verbose("memory: " << heapsize << " min: " << heapLowWater << " psram: " << (psramFound() ? ESP.getFreePsram() : 0));
+#else
+            log_verbose("memory: " << heapsize << " min: " << heapLowWater);
+#endif
             if (_socket_server) {
-                _socket_server->cleanupClients();
+                _socket_server->cleanupClients(WEBUI_MAX_WS_CLIENTS);
                 WSChannels::sendPing();
+                // Clean up channels whose socket died without a DISCONNECT event.
+                // Only silent-AND-disconnected channels are reaped, so the 60 s
+                // window is just debounce against a slow initial handshake.
+                WSChannels::reapStaleChannels(_socket_server, 60 * 1000);
             }
             start_time = millis();
         }

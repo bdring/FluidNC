@@ -18,11 +18,13 @@
 #include "Job.h"                  // Job::active() and Job::channel()
 
 #include "Machine/MachineConfig.h"
+#include "string_util.h"
 #include "Parameters.h"
 #include "Flowcontrol.h"
 
 #include <string.h>  // memset
 #include <math.h>    // sqrt etc.
+#include <vector>
 
 // Allow iteration over CoordIndex values
 CoordIndex& operator++(CoordIndex& i) {
@@ -60,6 +62,14 @@ gc_modal_t modal_defaults = {
 };
 // clang-format on
 
+// M70-M73 modal state save/restore, after LinuxCNC:
+// https://linuxcnc.org/docs/html/gcode/m-code.html#mcode:m70
+// Each call level has its own saved state.  A call level here is a job -
+// an $SD/Run file or a macro - and the saved state lives in its JobSource,
+// discarded when the job ends.  Outside any job (MDI), base_saved_modal
+// holds it until it is overwritten, invalidated, or the parser is reset.
+static std::optional<ModalSnapshot> base_saved_modal;
+
 void gc_init() {
     // Reset parser state:
 
@@ -70,6 +80,7 @@ void gc_init() {
     gc_state.modal.override = config->_start->_deactivateParking ? Override::Disabled : Override::ParkingMotion;
     gc_state.current_tool   = -1;
     coords[gc_state.modal.coord_select]->get(gc_state.coord_system);
+    base_saved_modal.reset();
     flowcontrol_init();
 }
 
@@ -79,26 +90,23 @@ void gc_sync_position() {
     steps_to_mpos(gc_state.position, get_steps());
 }
 
-static bool decode_format_string(const char* comment, size_t& index, size_t len, const char*& format) {
+static bool decode_format_string(const char* comment, size_t& index, size_t len, int& decimals) {
     // comment[index] is '%'
     const char* f   = comment + index;
     size_t      rem = len - index;
     if (rem > 1 && f[1] == 'd') {
         ++index;
-        format = "%.0f";
+        decimals = 0;
         return true;
     }
     if (rem > 2 && f[1] == 'f') {
         ++index;
-        format = "%.4f";
+        decimals = 4;
         return true;
     }
     if (rem > 3 && f[1] == '.' && f[2] >= '0' && f[2] <= '9' && f[3] == 'f') {
-        static char fmt[5];
-        memcpy(fmt, f, 4);
-        fmt[4] = '\0';
         index += 3;
-        format = fmt;
+        decimals = f[2] - '0';
         return true;
     }
     return false;
@@ -120,24 +128,30 @@ static void gcode_comment_msg(const char* comment) {
     offset       = strlen("PRINT,");  // Same length as DEBUG,
     bool isdebug = strncasecmp(comment, "DEBUG,", offset) == 0;
     if (isdebug || strncasecmp(comment, "PRINT,", offset) == 0) {
-        const char* format   = "%lf";
-        size_t      msgindex = 0;
-        size_t      len      = strlen(comment);
+        int    decimals = 6;  // printf "%lf"
+        size_t msgindex = 0;
+        size_t len      = strlen(comment);
+        // Truncate to fit msg; the last byte is reserved for the terminator.
+        auto put = [&](char c) {
+            if (msgindex < msglen - 1) {
+                msg[msgindex++] = c;
+            }
+        };
         for (index = offset; index < len; ++index) {
             char c = comment[index];
             if (c == '%') {
-                if (!decode_format_string(comment, index, len, format)) {
-                    msg[msgindex++] = c;
+                if (!decode_format_string(comment, index, len, decimals)) {
+                    put(c);
                 }
             } else if (c == '#') {
                 float number;
                 if (read_number(comment, index, number)) {
-                    msgindex += snprintf(&msg[msgindex], msglen - msgindex, format, number);
+                    msgindex += string_util::format_fixed(&msg[msgindex], msglen - msgindex, number, decimals);
                 } else {
-                    msg[msgindex++] = c;
+                    put(c);
                 }
             } else {
-                msg[msgindex++] = c;
+                put(c);
             }
         }
         msg[msgindex] = '\0';
@@ -151,6 +165,31 @@ static void gcode_comment_msg(const char* comment) {
 
 static std::optional<WaitOnInputMode> validate_wait_on_input_mode_value(objnum_t);
 static Error                          gc_wait_on_input(bool is_digital, objnum_t input_number, WaitOnInputMode mode, float timeout);
+
+static constexpr size_t MaxSpindleSpeedClusterSize = 16;
+
+static bool parse_spindle_speed_cluster(const char* line, size_t& pos, float first_value, std::vector<float>& clustered_values) {
+    clustered_values.clear();
+    clustered_values.push_back(first_value);
+
+    while (line[pos] == ':') {
+        if (clustered_values.size() >= MaxSpindleSpeedClusterSize) {
+            log_error("Spindle speed cluster exceeds maximum of " << MaxSpindleSpeedClusterSize << " values");
+            return false;
+        }
+
+        ++pos;
+
+        float clustered_value;
+        if (!read_number(line, pos, clustered_value) || clustered_value < 0.0f) {
+            return false;
+        }
+
+        clustered_values.push_back(clustered_value);
+    }
+
+    return true;
+}
 
 // Edit GCode line in-place, removing whitespace and comments and
 // converting to uppercase
@@ -211,8 +250,8 @@ void collapseGCode(char* line) {
         // where the sequence of lines is potentially never-ending.  A sender that handles
         // files on the host system could apply the % semantics.
 
-        if (Job::active()) {
-            Job::channel()->percent();
+        if (Channel* jc = Job::channel()) {
+            jc->percent();
         }
         // Do not pass the % to the GCode interpreter
         *line = '\0';
@@ -237,13 +276,153 @@ void gc_wco_changed() {
     allChannels.notifyWco();
 }
 
+static std::optional<ModalSnapshot> get_saved_modal() {
+    std::optional<ModalSnapshot> saved;
+    if (!Job::get_saved_modal(saved)) {
+        saved = base_saved_modal;
+    }
+    return saved;
+}
+
+static void set_saved_modal(const std::optional<ModalSnapshot>& saved) {
+    if (!Job::set_saved_modal(saved)) {
+        base_saved_modal = saved;
+    }
+}
+
+// Applies saved modal state with the same side effects that the
+// corresponding G/M codes have.  Motion mode is not restored.
+static void restore_modal_state(const ModalSnapshot& saved) {
+    const auto& m     = saved.modal;
+    bool        check = state_is(State::CheckMode);
+
+    gc_state.modal.feed_rate    = m.feed_rate;
+    gc_state.feed_rate          = saved.feed_rate;
+    gc_state.modal.units        = m.units;
+    gc_state.modal.plane_select = m.plane_select;
+    gc_state.modal.distance     = m.distance;
+
+    // Spindle state and speed, as for M3/M4/M5 and S.  In laser mode, as with
+    // a standalone S word, the laser stays off unless in a G1/G2/G3 motion mode.
+    bool spindle_changed = gc_state.modal.spindle != m.spindle;
+    bool speed_changed   = gc_state.spindle_speed != saved.spindle_speed;
+    if (spindle_changed || (speed_changed && m.spindle != SpindleState::Disable)) {
+        if (!check) {
+            bool feed_motion = gc_state.modal.motion == Motion::Linear || gc_state.modal.motion == Motion::CwArc ||
+                               gc_state.modal.motion == Motion::CcwArc;
+            bool laser_off   = spindle->isRateAdjusted() && !feed_motion;
+            protocol_buffer_synchronize();
+            spindle->setState(m.spindle, laser_off ? 0 : (uint32_t)saved.spindle_speed);
+        }
+        gc_ovr_changed();
+    }
+    gc_state.modal.spindle = m.spindle;
+    gc_state.spindle_speed = saved.spindle_speed;
+
+    // Coolant, as for M7/M8/M9.  Unlike GCode, both mist and flood can be
+    // set in one step.
+    if (gc_state.modal.coolant.Mist != m.coolant.Mist || gc_state.modal.coolant.Flood != m.coolant.Flood) {
+        gc_state.modal.coolant = m.coolant;
+        if (!check) {
+            protocol_buffer_synchronize();
+            config->_coolant->set_state(gc_state.modal.coolant);
+            gc_ovr_changed();
+        }
+    }
+
+    // Parking override control, as for M56
+    if (config->_enableParkingOverrideControl && gc_state.modal.override != m.override) {
+        gc_state.modal.override = m.override;
+        mc_override_ctrl_update(gc_state.modal.override);
+    }
+
+    // Tool length offset, as for G43.1/G49
+    bool tlo_changed = gc_state.modal.tool_length != m.tool_length;
+    for (size_t idx = 0; idx < Axes::_numberAxis; idx++) {
+        if (gc_state.tool_length_offset[idx] != saved.tool_length_offset[idx]) {
+            tlo_changed = true;
+        }
+    }
+    if (tlo_changed) {
+        gc_state.modal.tool_length = m.tool_length;
+        copyAxes(gc_state.tool_length_offset, saved.tool_length_offset);
+        coords[CoordIndex::TLO]->set(gc_state.tool_length_offset);
+        gc_wco_changed();
+    }
+
+    // Work coordinate system, as for G54-G59.3
+    if (gc_state.modal.coord_select != m.coord_select) {
+        gc_state.modal.coord_select = m.coord_select;
+        coords[gc_state.modal.coord_select]->get(gc_state.coord_system);
+        gc_wco_changed();
+    }
+}
+
+static Error gc_modal_state(ModalStateOp op) {
+    switch (op) {
+        case ModalStateOp::Save:
+        case ModalStateOp::AutoRestore: {
+            ModalSnapshot saved;
+            saved.modal         = gc_state.modal;
+            saved.feed_rate     = gc_state.feed_rate;
+            saved.spindle_speed = gc_state.spindle_speed;
+            copyAxes(saved.tool_length_offset, gc_state.tool_length_offset);
+            // M73 outside any job behaves like M70; there is no subroutine
+            // return to restore it at.
+            saved.autorestore = op == ModalStateOp::AutoRestore && Job::active();
+            set_saved_modal(saved);
+            return Error::Ok;
+        }
+        case ModalStateOp::Invalidate:
+            set_saved_modal(std::nullopt);
+            return Error::Ok;
+        case ModalStateOp::Restore: {
+            auto saved = get_saved_modal();
+            if (!saved) {
+                return Error::GcodeNoSavedModalState;
+            }
+            restore_modal_state(*saved);
+            return Error::Ok;
+        }
+        default:
+            return Error::Ok;
+    }
+}
+
 // Executes one line of NUL-terminated G-Code.
 // The line may contain whitespace and comments, which are first removed,
 // and lower case characters, which are converted to upper case.
 // In this function, all units and positions are converted and
 // exported to internal functions in terms of (mm, mm/min) and absolute machine
 // coordinates, respectively.
-Error gc_execute_line(const char* input_line) {
+const char* gc_last_line = "";
+
+Error gc_execute_line(const char* input_line, Channel& channel) {
+    gc_last_line = input_line;
+    // Set by M6/M61 tool-change handling below if it started an
+    // asynchronous macro/ATC job whose completion, not this call, owns the
+    // reply to this line (FluidNC issue #1862). Once set, every return from
+    // this function -- including the error returns further down, e.g. for a
+    // combined M6/M62 line where the M62 half fails -- must go through
+    // deferred_err() rather than returning its own Error directly: the job
+    // is already running and will fire its own deferred ack when it
+    // finishes, so returning anything but Error::Deferred here would also
+    // have protocol_main_loop ack this line immediately, a double reply and
+    // a double release of the channel's processing ref.
+    bool deferred_ack = false;
+    auto deferred_err = [&](Error err) {
+        if (!deferred_ack) {
+            return err;
+        }
+        // The job is already running and its own completion will send the
+        // eventual reply, normally Error::Ok -- attach this real error to it
+        // instead, or it would otherwise be silently lost (e.g. a valid
+        // "M6 M62 P0" with an undefined output would report ok once the tool
+        // change finishes, never telling the sender the M62 half failed).
+        Job::set_ack_error(Job::dispatch_channel, err);
+        return Error::Deferred;
+    };
+
     char line[128];
     if (strlen(input_line) > 127) {
         return Error::LineLengthExceeded;
@@ -281,6 +460,8 @@ Error gc_execute_line(const char* input_line) {
     bool laserIsMotion        = false;
     bool nonmodalG38          = false;  // Used for G38.6-9
     bool isWaitOnInputDigital = false;
+    ModalStateOp modal_state_op = ModalStateOp::None;
+    std::vector<float> clustered_spindle_speeds;
 
     auto    n_axis = Axes::_numberAxis;
     float   coord_data[MAX_N_AXIS];  // Used by WCO-related commands
@@ -739,6 +920,13 @@ Error gc_execute_line(const char* input_line) {
                         gc_block.modal.io_control = IoControl::SetAnalogImmediate;
                         mg_word_bit               = ModalGroup::MM5;
                         break;
+                    case 70:
+                    case 71:
+                    case 72:
+                    case 73:
+                        modal_state_op = ModalStateOp(int_value);
+                        mg_word_bit    = ModalGroup::MM11;
+                        break;
                     default:
                         return Error::GcodeUnsupportedCommand;  // [Unsupported M command]
                 }
@@ -843,7 +1031,17 @@ Error gc_execute_line(const char* input_line) {
                         break;
                     case 'S':
                         axis_word_bit     = GCodeWord::S;
-                        gc_block.values.s = value;
+                        if (line[pos] == ':') {
+                            if (!parse_spindle_speed_cluster(line, pos, value, clustered_spindle_speeds)) {
+                                return Error::BadNumberFormat;
+                            }
+                            // The S word supplies the modal power; colon-separated
+                            // values apply only to this move. LightBurn can omit S
+                            // on subsequent moves based on this first value.
+                            gc_block.values.s = clustered_spindle_speeds.front();
+                        } else {
+                            gc_block.values.s = value;
+                        }
                         break;
                     case 'T':
                         axis_word_bit = GCodeWord::T;
@@ -927,6 +1125,30 @@ Error gc_execute_line(const char* input_line) {
         }
     }
     // Parsing complete!
+
+    // M70-M73 must be alone in the block, apart from an N word.  That
+    // sidesteps the order-of-execution question of whether a save or restore
+    // sees the block's other modal changes.
+    if (modal_state_op != ModalStateOp::None) {
+        if (jogMotion) {
+            return Error::InvalidJogCommand;
+        }
+        if (command_words != bitnum_to_mask(ModalGroup::MM11)) {
+            return Error::GcodeModalGroupViolation;
+        }
+        if (value_words & ~bitnum_to_mask(GCodeWord::N)) {
+            return Error::GcodeUnusedWords;
+        }
+        if (gc_block.values.n > MaxLineNumber) {
+            return Error::GcodeInvalidLineNumber;
+        }
+        gc_state.line_number = gc_block.values.n;
+        Error err            = gc_modal_state(modal_state_op);
+        if (err != Error::Ok) {
+            return err;
+        }
+        return perform_assignments() ? Error::Ok : Error::ParameterAssignmentFailed;
+    }
     /* -------------------------------------------------------------------------------------
        STEP 3: Error-check all commands and values passed in this block. This step ensures all of
        the commands are valid for execution and follows the NIST standard as closely as possible.
@@ -1537,6 +1759,11 @@ Error gc_execute_line(const char* input_line) {
             }
         }
     }
+    if (clustered_spindle_speeds.size() > 1) {
+        if (axis_command != AxisCommand::MotionMode || gc_block.modal.motion != Motion::Linear || !axis_words) {
+            return Error::GcodeUnsupportedCommand;
+        }
+    }
     // [21. Program flow ]: No error checks required.
     // [0. Non-specific error-checks]: Complete unused value words check, i.e. IJK used when in arc
     // radius mode, or axis words that aren't used in the block.
@@ -1627,8 +1854,9 @@ Error gc_execute_line(const char* input_line) {
     }
     // [0. Non-specific/common error-checks and miscellaneous setup]:
     // NOTE: If no line number is present, the value is zero.
-    gc_state.line_number = gc_block.values.n;
-    pl_data->line_number = gc_state.line_number;  // Record data for planner use.
+    gc_state.line_number     = gc_block.values.n;
+    pl_data->line_number     = gc_state.line_number;  // Record data for planner use.
+    pl_data->has_line_number = bitnum_is_true(value_words, GCodeWord::N);
 
     // [1. Comments feedback ]:  NOT SUPPORTED
     // [2. Set feed rate mode ]:
@@ -1669,7 +1897,9 @@ Error gc_execute_line(const char* input_line) {
                 gc_state.spindle_speed = 0.0;
             }
             log_info("Current T:" << gc_state.current_tool << " Selected T:" << gc_state.selected_tool);
-            spindle->tool_change(gc_state.selected_tool, false, false);
+            if (spindle->tool_change(gc_state.selected_tool, false, false, &channel)) {
+                deferred_ack = true;
+            }
             if (spindle->_atc_name == "" && spindle->_m6_macro.get().empty()) {  // if neither of these exist we need to set the value here
                 gc_state.current_tool = gc_state.selected_tool;
             }
@@ -1679,7 +1909,7 @@ Error gc_execute_line(const char* input_line) {
     }
     if (gc_block.modal.set_tool_number == SetToolNumber::Enable) {  // M61
         if (gc_block.values.q < 0) {
-            return Error::NegativeValue;  // https://linuxcnc.org/docs/2.8/html/gcode/m-code.html#mcode:m61
+            return deferred_err(Error::NegativeValue);  // https://linuxcnc.org/docs/2.8/html/gcode/m-code.html#mcode:m61
         }
         gc_state.selected_tool = gc_block.values.q;
         bool stopped_spindle   = false;  // was spindle stopped via the change
@@ -1692,7 +1922,9 @@ Error gc_execute_line(const char* input_line) {
         if (new_spindle) {
             gc_state.spindle_speed = 0.0;
         }
-        spindle->tool_change(gc_state.selected_tool, false, true);
+        if (spindle->tool_change(gc_state.selected_tool, false, true, &channel)) {
+            deferred_ack = true;
+        }
         gc_state.current_tool = gc_block.values.q;
         report_ovr_counter    = 0;  // Set to report change immediately
         gc_ovr_changed();
@@ -1747,10 +1979,10 @@ Error gc_execute_line(const char* input_line) {
             }
             bool turnOn = gc_block.modal.io_control == IoControl::DigitalOnSync || gc_block.modal.io_control == IoControl::DigitalOnImmediate;
             if (!config->_userOutputs->setDigital((int)gc_block.values.p, turnOn)) {
-                return Error::PParamMaxExceeded;
+                return deferred_err(Error::PParamMaxExceeded);
             }
         } else {
-            return Error::PParamMaxExceeded;
+            return deferred_err(Error::PParamMaxExceeded);
         }
     }
     if ((gc_block.modal.io_control == IoControl::SetAnalogSync) || (gc_block.modal.io_control == IoControl::SetAnalogImmediate)) {
@@ -1764,10 +1996,10 @@ Error gc_execute_line(const char* input_line) {
                 protocol_buffer_synchronize();
             }
             if (!config->_userOutputs->setAnalogPercent((int)gc_block.values.e, gc_block.values.q)) {
-                return Error::PParamMaxExceeded;
+                return deferred_err(Error::PParamMaxExceeded);
             }
         } else {
-            return Error::PParamMaxExceeded;
+            return deferred_err(Error::PParamMaxExceeded);
         }
     }
     if (gc_block.modal.io_control == IoControl::WaitOnInput) {
@@ -1786,7 +2018,7 @@ Error gc_execute_line(const char* input_line) {
         };
         auto const maybe_input_number = validate_input_number(isWaitOnInputDigital ? gc_block.values.p : gc_block.values.e);
         if (!maybe_input_number.has_value()) {
-            return Error::PParamMaxExceeded;
+            return deferred_err(Error::PParamMaxExceeded);
         }
         auto const input_number = *maybe_input_number;
         auto const wait_mode    = *validate_wait_on_input_mode_value(gc_block.values.l);
@@ -1892,7 +2124,11 @@ Error gc_execute_line(const char* input_line) {
         if (axis_command == AxisCommand::MotionMode) {
             GCUpdatePos gc_update_pos = GCUpdatePos::Target;
             if (gc_state.modal.motion == Motion::Linear) {
-                mc_linear(gc_block.values.xyz, pl_data, gc_state.position);
+                if (clustered_spindle_speeds.size() > 1) {
+                    mc_clustered_linear_move(gc_block.values.xyz, pl_data, gc_state.position, clustered_spindle_speeds);
+                } else {
+                    mc_linear(gc_block.values.xyz, pl_data, gc_state.position);
+                }
             } else if (gc_state.modal.motion == Motion::Seek) {
                 pl_data->motion.rapidMotion = 1;  // Set rapid motion flag.
                 mc_linear(gc_block.values.xyz, pl_data, gc_state.position);
@@ -1919,7 +2155,7 @@ Error gc_execute_line(const char* input_line) {
             // motion control system might still be processing the action and the real tool position
             // in any intermediate location.
             if (sys.abort()) {
-                return Error::Reset;
+                return deferred_err(Error::Reset);
             }
             if (gc_update_pos == GCUpdatePos::Target) {
                 copyAxes(gc_state.position, gc_block.values.xyz);
@@ -1950,8 +2186,10 @@ Error gc_execute_line(const char* input_line) {
         case ProgramFlow::CompletedM30:
             protocol_buffer_synchronize();  // Sync and finish all remaining buffered motions before moving on.
 
-            if (Job::active()) {
-                Job::channel()->end();
+            if (Channel* jc = Job::channel()) {
+                jc->end();
+                // Per LinuxCNC, ending the program does not restore M73 state.
+                Job::take_autorestore();
             }
             // Upon program complete, only a subset of g-codes reset to certain defaults, according to
             // LinuxCNC's program end descriptions and testing. Only modal groups [G-code 1,2,3,5,7,12]
@@ -1993,7 +2231,8 @@ Error gc_execute_line(const char* input_line) {
     }
     gc_state.modal.program_flow = ProgramFlow::Running;  // Reset program flow.
 
-    return perform_assignments() ? Error::Ok : Error::ParameterAssignmentFailed;
+    bool assignments_ok = perform_assignments();
+    return assignments_ok ? deferred_err(Error::Ok) : deferred_err(Error::ParameterAssignmentFailed);
 
     // TODO: % to denote start of program.
 }

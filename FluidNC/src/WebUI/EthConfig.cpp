@@ -106,6 +106,22 @@ namespace WebUI {
 
         void status_report(Channel& out) override { reportStatus(out); }
 
+        // Shown in response to $I, analogous to WiFiConfig::build_info()
+        void build_info(Channel& channel) override {
+            if (networkType() != NetworkTypeEthernet || !isOn()) {
+                return;
+            }
+            std::string mac(ETH.macAddress().c_str());
+            std::replace(mac.begin(), mac.end(), ':', '-');
+            if (ETH.linkUp()) {
+                log_msg_to(channel,
+                           "Mode=Ethernet:Status=Link up:IP=" << IP_string(ETH.localIP()) << ":GW=" << IP_string(ETH.gatewayIP())
+                                                              << ":MAC=" << mac);
+            } else {
+                log_msg_to(channel, "Mode=Ethernet:Status=Link down:MAC=" << mac);
+            }
+        }
+
         void wifi_stats(JSONencoder& j) override {
             if (!isOn()) {
                 j.id_value_object("Current Network Mode", "Ethernet Off");
@@ -123,29 +139,6 @@ namespace WebUI {
                 j.id_value_object("Mask", IP_string(ETH.subnetMask()));
                 j.id_value_object("DNS", IP_string(ETH.dnsIP()));
             }
-        }
-
-        // Mirrors WifiConfig's build_info()/BTConfig::build_info() -- a
-        // single compact "Mode=...:..." line, "No Ethernet" when the
-        // module itself isn't configured/enabled (regardless of whether
-        // a cable happens to be plugged in).
-        void build_info(Channel& channel) override {
-            std::string result;
-            if (isOn()) {
-                result += "Mode=ETH:Status=";
-                result += ETH.linkUp() ? "Up" : "Down";
-                if (ETH.linkUp()) {
-                    result += ":IP=";
-                    result += IP_string(ETH.localIP());
-                }
-                result += ":MAC=";
-                std::string mac(ETH.macAddress().c_str());
-                std::replace(mac.begin(), mac.end(), ':', '-');
-                result += mac;
-            } else {
-                result += "No Ethernet";
-            }
-            log_msg_to(channel, result);
         }
 
         static Error showEthStatus(const char* parameter, AuthenticationLevel auth_level, Channel& out) {
@@ -188,6 +181,11 @@ namespace WebUI {
             }
 
             ETH.setHostname(hostname());
+            // Arduino-ESP32 3.x keeps one process-wide default hostname in
+            // NetworkManager.  WiFi.getHostname() returns it, and mDNS and OTA
+            // read it from there.  Only the WiFi module ever set it, so with
+            // Ethernet selected they advertised "esp32s3-XXXXXX".
+            Network.setHostname(hostname());
 
             if (_eth_ip_mode->get() == NET_STATIC_MODE) {
                 uint32_t ip      = (uint32_t)_eth_ip->get();
@@ -237,7 +235,7 @@ namespace WebUI {
             _eth_gateway = new IPaddrSetting("Ethernet Static Gateway", WEBSET, WA, NULL, "Ethernet/Gateway", NULL_IP);
             _eth_netmask = new IPaddrSetting("Ethernet Static Mask", WEBSET, WA, NULL, "Ethernet/Netmask", NULL_IP);
 
-            new WebCommand(NULL, WEBCMD, WG, NULL, "Ethernet/Status", showEthStatus, anyState);
+            new WebReportCommand(NULL, WEBCMD, WG, NULL, "Ethernet/Status", showEthStatus, anyState);
             new WebCommand("IP=ipaddress MSK=netmask GW=gateway", WEBCMD, WA, NULL, "Ethernet/Setup", showSetEthParams);
             new WebCommand(NULL, WEBCMD, WA, "EI", "Ethernet/Init", initEth, anyState);
 

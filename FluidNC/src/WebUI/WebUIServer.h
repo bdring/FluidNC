@@ -11,6 +11,9 @@
 #include "Authentication.h"  // AuthenticationLevel
 
 #include <freertos/task.h>
+#include <string>
+#include <string_view>
+#include <functional>
 
 class AsyncWebSocket;
 class AsyncWebSocketClient;
@@ -31,6 +34,7 @@ namespace WebUI {
     std::string webServerIp();
 
     extern EnumSetting* http_enable;
+    extern EnumSetting* http_block_during_motion;
     extern IntSetting*  http_port;
 
 #ifdef ENABLE_AUTHENTICATION
@@ -44,6 +48,9 @@ namespace WebUI {
     };
 #endif
 
+    // The value of the named cookie in the request, or empty
+    std::string getCookie(AsyncWebServerRequest* request, std::string_view name);
+
     std::string getSession(AsyncClient* client);
     std::string getSession(AsyncWebSocketClient* client);
 
@@ -51,6 +58,8 @@ namespace WebUI {
     enum class UploadStatus : uint8_t { NONE = 0, FAILED = 1, CANCELLED = 2, SUCCESSFUL = 3, ONGOING = 4 };
 
     class WebUI_Server : public Module {
+        friend class UiDir;  // Serves files and commands for /ui
+
     public:
         WebUI_Server(const char* name) : Module(name) {}
 
@@ -75,6 +84,18 @@ namespace WebUI {
         static UploadStatus _upload_status;
         static FileStream*  _uploadFile;
         static std::string  _uploadPath;  // Store upload directory path for listing
+        // How many bytes the current upload may write, and how many it has.
+        // Enforced on every chunk, because the size the client declares is
+        // optional and is not checked against what it actually sends.
+        static uintmax_t    _uploadBudget;
+        static uintmax_t    _uploadWritten;
+        // Bumped for every upload.  A disconnect callback captures the value it
+        // started with, so it can tell "my upload is still the current one"
+        // from "a later upload is running".  Comparing the FileStream pointer
+        // cannot: the allocator readily hands the just-freed block back for the
+        // next upload, and the callback would then act on a different upload
+        // that happens to live at the same address.
+        static uint32_t     _uploadGeneration;
         static bool         _schedule_reboot;
         static uint32_t     _schedule_reboot_time;
 
@@ -107,7 +128,15 @@ namespace WebUI {
         static void handleUpdate(AsyncWebServerRequest* request);
         static void WebUpdateUpload(AsyncWebServerRequest* request, String filename, size_t index, uint8_t* data, size_t len, bool final);
 
-        static bool myStreamFile(AsyncWebServerRequest* request, const char* path, bool download = false, bool setSession = false);
+        // onDone, if given, runs when the request's connection closes
+        static bool myStreamFile(AsyncWebServerRequest* request,
+                                 const char*            path,
+                                 bool                   download   = false,
+                                 bool                   setSession = false,
+                                 const char*            uiName     = nullptr,
+                                 std::function<void()>  onDone     = nullptr);
+
+
 
         static void pushError(AsyncWebServerRequest* request, uint16_t code, const char* st, int32_t web_error = 500, uint16_t timeout = 1000);
         static void cancelUpload(AsyncWebServerRequest* request);
@@ -116,10 +145,11 @@ namespace WebUI {
         static void fileUpload(
             AsyncWebServerRequest* request, const Volume& fs, String filename, size_t index, uint8_t* data, size_t len, bool final);
         static void SDFileUpload(AsyncWebServerRequest* request, String filename, size_t index, uint8_t* data, size_t len, bool final);
-        static void uploadStart(AsyncWebServerRequest* request, const char* filename, size_t filesize, const Volume& fs);
+        static void uploadStart(AsyncWebServerRequest* request, const char* filename, uintmax_t filesize, const Volume& fs);
         static void uploadWrite(AsyncWebServerRequest* request, uint8_t* buffer, size_t length);
-        static void uploadEnd(AsyncWebServerRequest* request, size_t filesize);
+        static void uploadEnd(AsyncWebServerRequest* request, uintmax_t filesize);
         static void uploadStop();
+        static void discardUploadFile();
         static void uploadCheck(AsyncWebServerRequest* request);
 
         static bool isAllowedInMotion(String cmd);

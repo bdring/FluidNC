@@ -4,17 +4,28 @@
 #include <AsyncTCP.h>
 
 #include <algorithm>
-#include <chrono>
-#include <ctime>
 #include <functional>
 #include <memory>
 #include <vector>
-// #include <format>
 #include "string_util.h"
 
+// Real per-file modification times in PROPFIND responses.  Disabled: it needs
+// <chrono>/<ctime> (and ideally <format>), and <chrono> alone pulls libstdc++
+// <sstream>/<locale> in - std::ostringstream, std::put_time and the
+// time_put/__timepunct/numpunct facet caches, ~4 KB of DRAM.  Define
+// ACTUAL_FILE_TIME to build the real implementation in propfind_time_string().
+// #define ACTUAL_FILE_TIME
+#ifdef ACTUAL_FILE_TIME
+#    include <chrono>
+#    include <ctime>
+// #    include <format>
+#endif
+
 #include "WebDAV.h"
+#include "FsProbe.h"
 #include "FileStream.h"
 #include "HashFS.h"
+#include "Driver/watchdog.h"  // WatchdogSuspend
 
 #include "Mime.h"
 
@@ -84,28 +95,29 @@ namespace {
     };
 
     std::string propfind_time_string(const stdfs::path& fpath) {
+        static const char* const kEpochFallback = "Fri, 05 Sep 2014 19:00:00 GMT";
+
+#ifdef ACTUAL_FILE_TIME
         std::error_code ec;
         auto            ftime = stdfs::last_write_time(fpath, ec);
-
-        // last modified
-#if __cpp_lib_format
         if (ec) {
-            return "Fri, 05 Sep 2014 19:00:00 GMT";
+            return kEpochFallback;
         }
+#    if defined(__cpp_lib_format)
         return std::format("{:%c}", ftime);
-#else
-#    if 0
-        if (ec) {
-            return "Fri, 05 Sep 2014 19:00:00 GMT";
-        }
+#    elif defined(__cpp_lib_chrono) && __cpp_lib_chrono >= 201907L
+        // std::chrono::file_clock and to_sys() are C++20.
         std::time_t cftime  = std::chrono::system_clock::to_time_t(std::chrono::file_clock::to_sys(ftime));
         std::string timestr = std::asctime(std::localtime(&cftime));
         timestr.pop_back();  // rm the trailing '\n' put by `asctime`
         return timestr;
 #    else
-        (void)fpath;
-        return "Fri, 05 Sep 2014 19:00:00 GMT";
+#        error "ACTUAL_FILE_TIME needs C++20 <chrono> (file_clock::to_sys) or std::format; \
+no C++17 file-time -> time_t conversion is implemented here."
 #    endif
+#else
+        (void)fpath;
+        return kEpochFallback;
 #endif
     }
 
@@ -347,7 +359,9 @@ void WebDAV::handleRequest(AsyncWebServerRequest* request) {
         if (state->outFile) {
             // The file was already opened and written in handleBody so
             // we are done.  We will handle PUT without body data below.
+            FluidPath fpath = state->outFile->fpath();  // Keeps the volume mounted for the rehash
             delete state->outFile;
+            HashFS::rehash_file(fpath, false);
             request->send(201);  // Created
         }
         // If state was non-null but state->outFile was null, handleBody
@@ -384,12 +398,27 @@ void WebDAV::handleRequest(AsyncWebServerRequest* request) {
     log_verbose("fpath with method " << request->methodToString() << " on " << path);
 
     FluidPath fpath { path.string(), _volume, ec };
-    if (ec) {
-        resource = DavResource::NONE;
-    } else if (stdfs::is_regular_file(fpath)) {
-        resource = DavResource::FILE;
-    } else if (stdfs::is_directory(fpath)) {
-        resource = DavResource::DIR;
+    // The throwing overloads of is_regular_file() / is_directory() must not be
+    // used here.  This runs in the async web server task, where nothing
+    // catches the exception: an SD card that fails to answer aborted the
+    // firmware instead of returning an HTTP error.  See FsProbe.h for how the
+    // outcomes are told apart.
+    if (!ec) {
+        auto st = stdfs::status(fpath, ec);
+        switch (fs_probe(st, ec)) {
+            case FsProbe::FILE:
+                resource = DavResource::FILE;
+                break;
+            case FsProbe::DIR:
+                resource = DavResource::DIR;
+                break;
+            case FsProbe::UNAVAILABLE:
+                return handleUnavailable(path, ec, request);
+            case FsProbe::NONE:
+                // Missing, or a path error: the method decides (PUT and MKCOL
+                // create it, the others answer 404).
+                break;
+        }
     }
 
     if (request->method() == HTTP_MKCOL) {
@@ -403,11 +432,12 @@ void WebDAV::handleRequest(AsyncWebServerRequest* request) {
             // A later PUT request with a body might populate it.
             // MacOS tends to create an empty file first, then
             // lock it and write to it.
-            FileStream file(fpath, "w", LocalFS);
+            FileStream file(fpath, "w");
         } catch (const ErrorException& err) {
             log_debug(fpath << " cannot be opened");
             return request->send(403);
         }
+        HashFS::rehash_file(fpath, false);
         return request->send(201);
     }
 
@@ -470,16 +500,26 @@ void WebDAV::handleBody(AsyncWebServerRequest* request, unsigned char* data, siz
                 }
             }
 
-            if (stdfs::is_directory(fpath)) {
-                log_error("Cannot PUT to a directory");
-                return request->send(403);
+            // Non-throwing, see handleRequest().  handleRequest() already
+            // answered 503 for a volume that does not answer; do the same
+            // here rather than going on to open and write the file.
+            auto st = stdfs::status(fpath, ec);
+            switch (fs_probe(st, ec)) {
+                case FsProbe::DIR:
+                    log_error("Cannot PUT to a directory");
+                    return request->send(403);
+                case FsProbe::UNAVAILABLE:
+                    return handleUnavailable(path, ec, request);
+                case FsProbe::FILE:
+                case FsProbe::NONE:
+                    break;
             }
 
             // If we ever handle LOCK properly, we might need
             // to open for appending instead of recreating the
             // file if it already exists.
             try {
-                state->outFile = new FileStream(fpath, "w", LocalFS);
+                state->outFile = new FileStream(fpath, "w");
             } catch (const ErrorException& err) {
                 log_debug(fpath << " cannot be opened");
                 return request->send(500);
@@ -498,6 +538,7 @@ void WebDAV::handleBody(AsyncWebServerRequest* request, unsigned char* data, siz
 
                 if (!ec) {
                     stdfs::remove(fpath, ec);
+                    HashFS::delete_file(fpath, false);
                 }
 
                 return request->send(507);  // Insufficient storage
@@ -590,21 +631,32 @@ void WebDAV::handlePropfind(const FluidPath& fpath, DavResource resource, AsyncW
 }
 
 void WebDAV::handleGet(const FluidPath& fpath, DavResource resource, AsyncWebServerRequest* request) {
+    // A collection has no content to GET.  Answer before opening it: some
+    // platforms (e.g. POSIX) let fopen() open a directory, and FileStream
+    // would only fail afterwards, on file_size().
+    if (resource == DavResource::DIR) {
+        request->send(404);
+        return;
+    }
+
     FileStream* file = nullptr;
 
     bool isGzip = false;
     if (resource == DavResource::NONE) {
         if (acceptsEncoding(request, T_gzip)) {
-            stdfs::path gzpath(fpath);
+            // A copy keeps fpath's volume; FileStream(path, mode, volume)
+            // would re-resolve the already-resolved path, which only works
+            // when the volume prefix is absolute (as on ESP32).
+            FluidPath gzpath(fpath);
             gzpath += ".gz";
             try {
-                file   = new FileStream(gzpath, "r", LocalFS);
+                file   = new FileStream(gzpath, "r");
                 isGzip = true;
             } catch (const ErrorException& err) {}
         }
     } else {
         try {
-            file = new FileStream(fpath, "r", LocalFS);
+            file = new FileStream(fpath, "r");
         } catch (const ErrorException& err) {}
     }
 
@@ -648,7 +700,7 @@ void WebDAV::handlePut(
     }
 
     try {
-        FileStream file(fpath, index ? "a" : "w", LocalFS);
+        FileStream file(fpath, index ? "a" : "w");
         file.write(data, len);
         file.flush();
     } catch (const ErrorException& err) { log_debug(fpath << " cannot be opened"); }
@@ -726,7 +778,7 @@ void WebDAV::handleMove(const FluidPath& fpath, DavResource resource, AsyncWebSe
         if (ec) {
             response = request->beginResponse(500, "text/plain", "Unable to move");
         } else {
-            //        HashFS::rename_file(fpath, newname);
+            HashFS::rename_file(fpath, newpath, false);
             response = request->beginResponse(201);
             // XXX webdav go server adds text/plain "Created" response
         }
@@ -741,10 +793,16 @@ void WebDAV::handleDelete(const FluidPath& fpath, DavResource resource, AsyncWeb
     if (resource == DavResource::FILE) {
         okay = stdfs::remove(fpath, ec);
     } else {
+        // remove_all walks the whole tree with no place to feed the watchdog,
+        // and this runs on async_tcp, which AsyncTCP subscribes to it.
+        WatchdogSuspend wdt_off;
         // remove_all returns the number of items that were deleted
         okay = stdfs::remove_all(fpath, ec) != 0;
     }
 
+    if (okay) {
+        HashFS::delete_file(fpath, false);
+    }
     return request->send(okay ? 204 : 413);
 }
 
@@ -753,6 +811,18 @@ void WebDAV::handleHead(DavResource resource, AsyncWebServerRequest* request) {
     response->addHeader("Dav", "1,2");
     response->addHeader("Ms-Author-Via", "DAV");
     response->addHeader("Allow", "PROPFIND,OPTIONS,DELETE,COPY,MOVE,HEAD,POST,PUT,GET");
+    request->send(response);
+}
+
+// The volume did not answer.  503 tells the client the resource may well
+// exist and to try again later, as opposed to 404.  WebDAV clients such as
+// macOS Finder retry 503 right away; Retry-After asks them to wait.
+void WebDAV::handleUnavailable(const stdfs::path& path, const std::error_code& ec, AsyncWebServerRequest* request) {
+    // debug, not info: a client retries this while the card is already
+    // misbehaving, and each retry would add a line.
+    log_debug("WebDAV: cannot access " << path.string() << ": " << ec.message());
+    AsyncWebServerResponse* response = request->beginResponse(503);
+    response->addHeader("Retry-After", "5");
     request->send(response);
 }
 

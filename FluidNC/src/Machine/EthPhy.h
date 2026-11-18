@@ -74,6 +74,7 @@ namespace Machine {
         void group(Configuration::HandlerBase& handler) override {
             // @config cs_pin
             // @default NO_PIN
+            // @pin_attributes output
             // SPI chip-select pin for the Ethernet controller. The SPI bus itself
             // (sck/mosi/miso) is the machine's shared spi: section, same as SDCard.
             // Ignored for RMII-attached PHYs (phy_type: ip101).
@@ -81,12 +82,14 @@ namespace Machine {
 
             // @config int_pin
             // @default NO_PIN
+            // @pin_attributes input
             // Optional interrupt pin. If not defined, the PHY is polled instead.
             // Ignored for RMII-attached PHYs (phy_type: ip101).
             handler.item("int_pin", _int);
 
             // @config rst_pin
             // @default NO_PIN
+            // @pin_attributes output
             // Optional hardware reset pin (SPI-attached PHYs), or the PHY's
             // reset/power pin (RMII-attached PHYs -- required there, not optional).
             handler.item("rst_pin", _rst);

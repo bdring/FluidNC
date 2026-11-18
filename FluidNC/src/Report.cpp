@@ -44,7 +44,7 @@ void notifyf(const char* title, const char* format, ...) {
     va_list copy;
     va_start(arg, format);
     va_copy(copy, arg);
-    size_t len = vsnprintf(NULL, 0, format, arg);
+    size_t len = vsnprintf(NULL, 0, format, copy);
     va_end(copy);
     if (len >= sizeof(loc_buf)) {
         temp = new char[len + 1];
@@ -361,6 +361,8 @@ void report_gcode_modes(Channel& channel) {
 
 // Prints build info line
 void report_build_info(const char* line, Channel& channel) {
+    constexpr size_t max_reported_cluster_size = 16;
+
     log_stream(channel, "[VER:" << grbl_version << " FluidNC " << git_info << " (" << MCU << "-" << VARIANT << ") :" << line);
 
     // The option message is included for backwards compatibility but
@@ -392,6 +394,7 @@ void report_build_info(const char* line, Channel& channel) {
         msg += "W";  // Shown when disabled.
     }
     log_stream(channel, "[OPT:" << msg);
+    log_stream(channel, "[CLUSTER:" << max_reported_cluster_size);
 
     log_msg_to(channel, "Machine: " << config->_name);
 
@@ -600,8 +603,8 @@ void report_realtime_status(Channel& channel) {
             }
         }
     }
-    if (Job::active()) {
-        msg << "|" << Job::channel()->_progress;
+    if (Channel* jc = Job::channel()) {
+        msg << "|" << jc->_progress;
     }
 #ifdef DEBUG_STEPPER_ISR
     msg << "|ISRs:" << Stepper::isr_count;

@@ -38,10 +38,11 @@ namespace MotorDrivers {
             // (this field has no effect on them); TMC2209/TMC2226 set their real address
             // via their MS1/MS2 pins, making them individually addressable (up to 4 chips
             // per UART bus).
-            handler.item("addr", _addr);
+            handler.item("addr", _addr, 0, 3);
 
             // @config cs_pin
             // @default NO_PIN
+            // @pin_attributes output
             // Rarely used -- present because this base class is shared with the SPI driver
             // family, but a UART-mode chip doesn't need a chip-select pin. Only relevant
             // for a cs_pin-based UART switching setup, and required to be NO_PIN if

@@ -89,6 +89,7 @@ idf_component_register(SRCS BTConfig.cpp
 							Motors/Dynamixel2.cpp
 							Motors/MotorDriver.cpp
 							Motors/NullMotor.cpp
+							Motors/PwmServo.cpp
 							Motors/RcServo.cpp
 							Motors/Servo.cpp
 							Motors/Solenoid.cpp
@@ -104,6 +105,7 @@ idf_component_register(SRCS BTConfig.cpp
 							Motors/TrinamicBase.cpp
 							Motors/TrinamicSpiDriver.cpp
 							Motors/TrinamicUartDriver.cpp
+							Motors/UnipolarMotor.cpp
 							Pins/ChannelPinDetail.cpp
 							Pins/DebugPinDetail.cpp
 							Pins/ErrorPinDetail.cpp
@@ -147,6 +149,7 @@ idf_component_register(SRCS BTConfig.cpp
 							WebUI/WebClient.cpp
 							WebUI/WebCommands.cpp
 							WebUI/WebUIServer.cpp
+							WebUI/UiDir.cpp
 							WebUI/WifiConfig.cpp
 							WebUI/WSChannel.cpp
 							WebUI/ASyncTCP_Shim.cpp

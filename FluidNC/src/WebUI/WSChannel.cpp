@@ -6,6 +6,8 @@
 #include "Driver/Console.h"
 #include "WebUIServer.h"
 #include <cstdio>
+#include <memory>
+#include <algorithm>  // std::remove
 #include <ESPAsyncWebServer.h>
 #include <WiFi.h>
 #include <freertos/semphr.h>
@@ -35,7 +37,7 @@ namespace WebUI {
     }
 
     WSChannel::WSChannel(AsyncWebSocket* server, objnum_t clientNum, std::string session) :
-        Channel("websocket"), _server(server), _clientNum(clientNum), _session(session) {
+        Channel("websocket"), _server(server), _clientNum(clientNum), _session(session), _lastActivityMs(millis()) {
         setReportInterval(200);  // we will set automatic reporting on by default for now
         if (auto client = get_client(_server, _clientNum)) {
             client->setCloseClientOnQueueFull(false);
@@ -68,58 +70,34 @@ namespace WebUI {
         return write(&c, 1);
     }
 
-    size_t WSChannel::write(const uint8_t* buffer, size_t size) {
-        if (buffer == NULL || !_active || !size) {
-            return 0;
-        }
-
+    // Emit one WebSocket binary frame for `out`/`outlen`, applying the queue
+    // backpressure that keeps a big multi-line response from flooding the
+    // client send queue.  Returns false (and marks the channel inactive) if the
+    // client went away.
+    bool WSChannel::send_frame(const uint8_t* out, size_t outlen, bool may_block) {
         auto client = get_client(_server, _clientNum);
         if (!client) {
             _active = false;
-            return 0;
+            return false;
         }
 
-        bool complete_line = buffer[size - 1] == '\n';
-
-        const uint8_t* out;
-        size_t         outlen;
-        if (_output_line.length() == 0 && complete_line) {
-            // Avoid the overhead of std::string if the
-            // input is a complete line and nothing is pending.
-            out    = buffer;
-            outlen = size;
-        } else {
-            // Otherwise collect input until we have line.
-            _output_line.append((char*)buffer, size);
-            if (!complete_line) {
-                return size;
-            }
-
-            out    = (uint8_t*)_output_line.c_str();
-            outlen = _output_line.length();
-        }
-        // With the session cookie we no longer need to broadcast to all
-        //_server->binaryAll(out, outlen);
-
-        // For commands like $esp400, buffering multiple lines into one websocket message would be faster,
-        // however we don't get any event when the command response is completed,
-        // some commands respond with "ok" at the end, but not all of them.
-        // Also, for larges response commands (again like $esp400), there is just too many lines
-        // in the response (>32KB of json), so we need to check if the websocket buffer is full before continuing
-        // The delay seems to do the trick.
-        // It would be a lot better to always force these commands to return as a http response instead of websocket,
-        // however, Webui(3) expects the command $$ to come back from a websocket, which is at least one reason why we can't send all back as a http response
         if (!inMotionState()) {
             const auto queue_limit = max(WS_MAX_QUEUED_MESSAGES - 2, 1);
-            auto       wait_start  = millis();
-            while ((client = get_client(_server, _clientNum)) && client->queueLen() >= queue_limit) {
-                if ((millis() - wait_start) > 250) {
-                    log_debug_to(Console, "Websocket queue stalled for cid#" << _clientNum << ", closing");
-                    client->close();
-                    _active = false;
-                    return 0;
+            if (!may_block) {
+                if (client->queueLen() >= queue_limit) {
+                    return false;  // caller keeps _output_line pending, retries later
                 }
-                delay(1);
+            } else {
+                auto wait_start = millis();
+                while ((client = get_client(_server, _clientNum)) && client->queueLen() >= queue_limit) {
+                    if ((millis() - wait_start) > 250) {
+                        log_debug_to(Console, "Websocket queue stalled for cid#" << _clientNum << ", closing");
+                        client->close();
+                        _active = false;
+                        return false;
+                    }
+                    delay(1);
+                }
             }
         } else {
             // To test this mechanism, try setting WS_MAX_QUEUED_MESSAGES to 2 and have 2 browsers on different PCs or your smartphone
@@ -131,38 +109,96 @@ namespace WebUI {
         client = get_client(_server, _clientNum);
         if (!client) {
             _active = false;
-            return 0;
+            return false;
         }
-        // No need to set active false, we continue to send and let the websocket drop if buffer is too high
-        // and disconnect if client timeout
         bool sent = false;
         try {
             sent = _server->binary(_clientNum, out, outlen);
-        } catch (const std::exception&) {
-            if (client) {
-                client->close();
-            }
-            _active = false;
-            return 0;
         } catch (...) {
-            if (client) {
-                client->close();
-            }
+            client->close();
             _active = false;
-            return 0;
+            return false;
         }
         if (!sent) {
             if (client->queueIsFull()) {
                 client->close();
             }
             _active = false;
+            return false;
+        }
+        return true;
+    }
+
+    // Ship whatever is pending in _output_line as a single frame.  The buffer
+    // (capacity included) is released on success, and also when the client has
+    // gone away - send_frame() clears _active in that case and the pending
+    // bytes will never be sent.  A transient failure with may_block=false (send
+    // queue full, client still connected) leaves the data pending for the next
+    // flush from pollLine().
+    void WSChannel::flush_output(bool may_block) {
+        if (_output_line.empty()) {
+            return;
+        }
+        if (send_frame(reinterpret_cast<const uint8_t*>(_output_line.data()), _output_line.length(), may_block) || !_active) {
+            std::string().swap(_output_line);  // frees the buffer, unlike clear()
+            _output_pending_since = 0;
+        }
+    }
+
+    void WSChannel::flush() {
+        // Non-blocking: the tail ships from pollLine() on the next poll pass.
+        // (Was flush_output(true) - a blocking spin that is unacceptable now
+        // that WSChannel::write() runs on the shared polling task.)
+        flush_output(false);
+    }
+
+    size_t WSChannel::write(const uint8_t* buffer, size_t size) {
+        if (buffer == NULL || !_active || !size) {
+            return 0;
         }
 
-        if (_output_line.length()) {
-            _output_line = "";
+        // With a non-blocking flush there is no producer backpressure, so a
+        // client that has stopped draining would grow _output_line without
+        // bound on the polling task's heap.  Check the incoming size against
+        // the backlog limit *before* appending - otherwise one large write
+        // could grow _output_line past WS_OUT_MAX_BACKLOG before the drop
+        // fires, briefly defeating the bounded-heap guarantee this is for.
+        if (_output_line.length() + size > WS_OUT_MAX_BACKLOG) {
+            size_t dropped = _output_line.length();
+            std::string().swap(_output_line);
+            _active = false;  // clear/deactivate first: the diagnostic below can
+                               // throw (it queues through the shared log path),
+                               // and state must not be left half-torn-down if it does.
+            if (auto client = get_client(_server, _clientNum)) {
+                client->close();
+            }
+            log_debug_to(Console, "WebSocket cid#" << _clientNum << " backlog " << dropped << "+" << size << ", closing");
+            return size;
         }
 
+        // Coalesce output: accumulate here and emit at most one frame per
+        // WS_OUT_FLUSH_LEN bytes.  The tail of a burst is shipped from
+        // pollLine() once output goes idle, or explicitly via flush().  This
+        // turns a multi-line command response from N tiny frames (each costing
+        // a full-MSS oversized pbuf until ACK) into a couple of large ones.
+        if (_output_line.empty()) {
+            _output_pending_since = millis();
+        }
+        _output_line.append(reinterpret_cast<const char*>(buffer), size);
+
+        if (_output_line.length() >= WS_OUT_FLUSH_LEN) {
+            flush_output(false);  // non-blocking - this runs on the polling task
+        }
         return size;
+    }
+
+    Error WSChannel::pollLine(char* line) {
+        // Runs under AllChannels' poll mutex, so never spin here - a full queue
+        // just defers the flush to the next poll.
+        if (!_output_line.empty() && (int32_t)(millis() - _output_pending_since) >= (int32_t)WS_OUT_IDLE_MS) {
+            flush_output(false);
+        }
+        return Channel::pollLine(line);
     }
 
     bool WSChannel::sendTXT(std::string_view s) {
@@ -251,7 +287,13 @@ namespace WebUI {
                 wsChannel->flushRx();
 
                 _wsChannels.erase(it);
-                allChannels.kill(wsChannel);
+                if (!allChannels.kill(wsChannel)) {
+                    // Could not queue the channel for deletion (kill queue full,
+                    // or never created).  It is deactivated and off _wsChannels,
+                    // but still registered with AllChannels - it will keep being
+                    // polled (returning nothing) and its memory is not reclaimed.
+                    log_error_to(Console, "Could not queue WebSocket cid#" << num << " for deletion, leaking it");
+                }
                 break;
             }
         }
@@ -343,6 +385,43 @@ namespace WebUI {
         }
     }
 
+    // Reap WSChannels that have been silent for stale_ms AND whose underlying
+    // AsyncWebSocketClient is no longer connected - i.e. the socket went away
+    // (often an RST with no FIN) but the WS_EVT_DISCONNECT event that would have
+    // called removeChannel() never arrived, orphaning the channel and its heap.
+    // The connection check means a live-but-idle client is never touched.
+    void WSChannels::reapStaleChannels(AsyncWebSocket* server, uint32_t stale_ms) {
+        const uint32_t now = millis();
+
+        // Collect candidates into a fixed stack buffer so nothing is allocated
+        // (and nothing can throw) while ws_channels_mutex is held, and reap only
+        // a few per call: an orphan is rare, so clearing a handful per poll
+        // keeps us well under the AllChannels kill-queue depth.
+        static constexpr size_t maxPerCycle = 4;
+        objnum_t                candidateIds[maxPerCycle];
+        size_t                  candidateCount = 0;
+        {
+            xSemaphoreTake(ws_channels_mutex, portMAX_DELAY);
+            for (auto const wsChannel : _wsChannels) {
+                if (candidateCount >= maxPerCycle) {
+                    break;
+                }
+                if ((now - wsChannel->lastActivityMs()) >= stale_ms) {
+                    candidateIds[candidateCount++] = wsChannel->id();
+                }
+            }
+            xSemaphoreGive(ws_channels_mutex);
+        }
+
+        for (size_t i = 0; i < candidateCount; ++i) {
+            if (get_client(server, candidateIds[i])) {
+                continue;  // still connected at the WS layer - leave it alone
+            }
+            log_debug_to(Console, "Reaping orphaned WebSocket cid#" << candidateIds[i]);
+            removeChannel(candidateIds[i]);
+        }
+    }
+
     void WSChannels::handleEvent(AsyncWebSocket* server, AsyncWebSocketClient* client, AwsEventType type, void* arg, uint8_t* data, size_t len) {
         uint32_t num = client->id();
         _server      = server;
@@ -356,51 +435,96 @@ namespace WebUI {
                 log_debug_to(Console, "WebSocket disconnect cid#" << num);
                 break;
             case WS_EVT_CONNECT: {
-                auto*      request    = static_cast<AsyncWebServerRequest*>(arg);
-                auto       session    = request ? WebUI_Server::getWebSocketSession(request, client) : std::string {};
-                WSChannel* newChannel = new WSChannel(server, num, session);
-                if (!newChannel) {
-                    log_error_to(Console, "Creating WebSocket channel failed");
-                } else {
-                    std::string uri((char*)server->url());
-                    IPAddress   ip = client->remoteIP();
+                auto* request = static_cast<AsyncWebServerRequest*>(arg);
+                auto  session = request ? WebUI_Server::getWebSocketSession(request, client) : std::string {};
 
-                    std::string s;
-                    {
-                        xSemaphoreTake(ws_channels_mutex, portMAX_DELAY);
-                        _lastWSChannel = newChannel;
-                        _wsChannels.push_back(newChannel);
+                // Own the new channel locally until it is fully published.  If any
+                // step below throws (e.g. a vector reallocation running out of heap
+                // during a connection burst), the unique_ptr frees it and nothing
+                // is left dangling in _wsChannels or the AllChannels registry.
+                std::unique_ptr<WSChannel> owned;
+                try {
+                    owned = std::make_unique<WSChannel>(server, num, session);
+                } catch (...) {
+                    log_error_to(Console, "Creating WebSocket channel failed cid#" << num);
+                    client->close();  // don't leave an upgraded socket with no channel
+                    break;
+                }
+                WSChannel* newChannel = owned.get();
+
+                const char* uri = (const char*)server->url();  // borrowed, logged below; no allocation
+                IPAddress   ip  = client->remoteIP();
+
+                // The newest websocket for a session wins. Actively close any older
+                // sockets instead of waiting for the old page to cooperate.  Done
+                // before newChannel is published so a throw here (it builds a
+                // std::vector) just unwinds `owned` with nothing left dangling.
+                closeSessionChannels(session, num);
+
+                bool listErr = false;
+                const bool held = xSemaphoreTake(ws_channels_mutex, portMAX_DELAY) == pdTRUE;
+                try {
+                    _wsChannels.push_back(newChannel);
+                    _lastWSChannel = newChannel;
+                } catch (...) {
+                    listErr = true;  // vector reallocation ran out of heap
+                }
+                if (held) {
+                    xSemaphoreGive(ws_channels_mutex);
+                }
+                if (listErr) {
+                    log_error_to(Console, "WebSocket channel list allocation failed cid#" << num);
+                    client->close();
+                    break;  // owned destructs here -> channel freed
+                }
+
+                // Not registration(): this event runs under AsyncWebSocket's
+                // lock (see AllChannels::register_later), so the polling task
+                // registers the channel instead.
+                if (!allChannels.register_later(newChannel)) {
+                    // erase/remove/back on a vector of pointers do not allocate.
+                    const bool unwindHeld = xSemaphoreTake(ws_channels_mutex, portMAX_DELAY) == pdTRUE;
+                    _wsChannels.erase(std::remove(_wsChannels.begin(), _wsChannels.end(), newChannel), _wsChannels.end());
+                    if (_lastWSChannel == newChannel) {
+                        _lastWSChannel = _wsChannels.empty() ? nullptr : _wsChannels.back();
+                    }
+                    if (unwindHeld) {
                         xSemaphoreGive(ws_channels_mutex);
                     }
+                    log_error_to(Console, "WebSocket registration failed cid#" << num);
+                    client->close();
+                    break;  // owned destructs here -> channel freed
+                }
+                owned.release();  // ownership handed to _wsChannels / AllChannels
 
-                    // The newest websocket for a session wins. Actively close any older
-                    // sockets instead of waiting for the old page to cooperate.
-                    closeSessionChannels(session, num);
+                // This tells WebUI the ID of the newly-created websocket
+                // so it can include that ID in a PAGEID= argument to
+                // direct output to that websocket
 
-                    allChannels.registration(newChannel);
+                std::string s = "currentID:";  // webui3
+                s += std::to_string(num);
+                send_control_message(client, s);
 
-                    // This tells WebUI the ID of the newly-created websocket
-                    // so it can include that ID in a PAGEID= argument to
-                    // direct output to that websocket
+                s = "CURRENT_ID:";  // webui2
+                s += std::to_string(num);
+                send_control_message(client, s);
 
-                    s = "currentID:";  // webui3
-                    s += std::to_string(num);
-                    send_control_message(client, s);
-
-                    s = "CURRENT_ID:";  // webui2
-                    s += std::to_string(num);
-                    send_control_message(client, s);
-
-                    log_debug_to(Console, "WebSocket connect cid#" << num << " from " << ip << " uri " << uri << " session " << session);
-                    for (auto const pin : _pins) {
-                        newChannel->registerEvent(pin.first, pin.second);
-                    }
+                log_debug_to(Console, "WebSocket connect cid#" << num << " from " << ip << " uri " << uri << " session " << session);
+                for (auto const pin : _pins) {
+                    newChannel->registerEvent(pin.first, pin.second);
+                }
+            } break;
+            case WS_EVT_PING:
+            case WS_EVT_PONG: {
+                if (auto wsChannel = getWSChannel(num, {})) {
+                    wsChannel->noteActivity(millis());
                 }
             } break;
             case WS_EVT_DATA: {
                 AwsFrameInfo* info      = (AwsFrameInfo*)arg;
                 auto          wsChannel = getWSChannel(num, {});
                 if (wsChannel) {
+                    wsChannel->noteActivity(millis());
                     if (info->opcode == WS_TEXT) {
                         //data[len]=0; // !!! this should not be safe? but was there before,
                         // will copy to a std::string of specified length to be on the safe side

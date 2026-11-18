@@ -34,13 +34,23 @@ namespace WebUI {
 #endif
     }
 
-    void TelnetClient::handle() {}
+    void TelnetClient::handle() {
+        // Drain leftovers from a previous burst even if nothing new is being
+        // written (otherwise the tail of a long reply -- typically the final
+        // "ok" -- would sit in the ring until the next status report).
+        if (!_disconnected.load() &&
+            _txTail.load(std::memory_order_relaxed) != _txHead.load(std::memory_order_relaxed)) {
+            flushQueue();
+        }
+    }
 
     void TelnetClient::closeOnDisconnectLocked() {
-        if (!_wifiClient->connected()) {
-            bool expected = false;
-            if (_disconnected.compare_exchange_strong(expected, true)) {
-                allChannels.kill(this);
+        if (!_wifiClient->connected() && !_disconnected.load()) {
+            // Latch _disconnected only once the channel is actually queued for
+            // deletion.  If the kill queue is momentarily full, a later call
+            // (this runs from every read/peek/poll path) will retry.
+            if (allChannels.kill(this)) {
+                _disconnected.store(true);
             }
         }
     }
@@ -52,6 +62,11 @@ namespace WebUI {
     }
 
     void TelnetClient::flushRx() {
+        // Drop any half-parsed IAC sequence and the peek pushback, so a reset
+        // in the middle of a negotiation prefix cannot make post-reset input be
+        // consumed as option bytes.
+        _telnetRx     = TelnetRx::data;
+        _peekPushback = -1;
         Channel::flushRx();
     }
 
@@ -65,18 +80,27 @@ namespace WebUI {
     }
 
     size_t TelnetClient::queueFree() const {
-        size_t used = (_txHead + TX_QUEUE_SIZE - _txTail) % TX_QUEUE_SIZE;
+        const size_t head = _txHead.load(std::memory_order_relaxed);
+        const size_t tail = _txTail.load(std::memory_order_relaxed);
+        size_t       used = (head + TX_QUEUE_SIZE - tail) % TX_QUEUE_SIZE;
         return TX_QUEUE_SIZE - used - 1;
     }
 
     bool TelnetClient::queueLine(const uint8_t* data, size_t len, size_t reserve) {
+        // Held under _wifiMutex because flushQueue() (which consumes the ring)
+        // can now also run from handle() on the polling task.
+        xSemaphoreTake(_wifiMutex, portMAX_DELAY);
         if (len + reserve > queueFree()) {
+            xSemaphoreGive(_wifiMutex);
             return false;
         }
+        size_t head = _txHead.load(std::memory_order_relaxed);
         for (size_t i = 0; i < len; ++i) {
-            _txQueue[_txHead] = data[i];
-            _txHead           = (_txHead + 1) % TX_QUEUE_SIZE;
+            _txQueue[head] = data[i];
+            head           = (head + 1) % TX_QUEUE_SIZE;
         }
+        _txHead.store(head, std::memory_order_relaxed);
+        xSemaphoreGive(_wifiMutex);
         return true;
     }
 
@@ -113,11 +137,18 @@ namespace WebUI {
     // and go out on the next write().
     void TelnetClient::flushQueue() {
         xSemaphoreTake(_wifiMutex, portMAX_DELAY);
-        while (_txTail != _txHead) {
-            size_t contiguous = _txHead > _txTail ? _txHead - _txTail : TX_QUEUE_SIZE - _txTail;
-            int    sent       = trySend(_txQueue.data() + _txTail, contiguous);
+        bool progress = false;
+        // Safe to snapshot: queueLine() also holds _wifiMutex, so the head
+        // cannot advance while this loop runs.
+        const size_t head = _txHead.load(std::memory_order_relaxed);
+        size_t       tail = _txTail.load(std::memory_order_relaxed);
+        while (tail != head) {
+            size_t contiguous = head > tail ? head - tail : TX_QUEUE_SIZE - tail;
+            int    sent       = trySend(_txQueue.data() + tail, contiguous);
             if (sent > 0) {
-                _txTail = (_txTail + (size_t)sent) % TX_QUEUE_SIZE;
+                tail = (tail + (size_t)sent) % TX_QUEUE_SIZE;
+                _txTail.store(tail, std::memory_order_relaxed);
+                progress = true;
                 continue;
             }
             if (sent < 0) {
@@ -131,13 +162,20 @@ namespace WebUI {
             break;  // sent == 0: socket not ready right now
         }
 
-        if (_txTail == _txHead) {
-            _txStallCount = 0;  // fully drained
-        } else if (++_txStallCount >= TX_STALL_LIMIT) {
-            // Connected but not draining what we send it -- wedged peer.
-            // Force it out so the slot can be reused.
-            _wifiClient->stop();
-            closeOnDisconnectLocked();
+        if (tail == head || progress) {
+            _txStallSince = TX_STALL_NONE;  // drained, or the peer is draining (just slower than we produce)
+        } else {
+            // Backlog present and the socket accepted nothing this time.
+            // Only a sustained no-progress window means a wedged peer.
+            const uint32_t now = millis();
+            if (_txStallSince == TX_STALL_NONE) {
+                _txStallSince = now;
+            } else if (now - _txStallSince >= TX_STALL_TIMEOUT_MS) {
+                // Connected but not draining what we send it -- wedged peer.
+                // Force it out so the slot can be reused.
+                _wifiClient->stop();
+                closeOnDisconnectLocked();
+            }
         }
         xSemaphoreGive(_wifiMutex);
     }
@@ -194,13 +232,10 @@ namespace WebUI {
     }
 
     int TelnetClient::peek(void) {
-        if (_disconnected.load()) {
-            return -1;
+        if (_peekPushback < 0) {
+            _peekPushback = filteredRead();
         }
-        xSemaphoreTake(_wifiMutex, portMAX_DELAY);
-        int ret = _wifiClient->peek();
-        xSemaphoreGive(_wifiMutex);
-        return ret;
+        return _peekPushback;
     }
 
     int TelnetClient::available() {
@@ -210,20 +245,17 @@ namespace WebUI {
         xSemaphoreTake(_wifiMutex, portMAX_DELAY);
         int ret = _wifiClient->available();
         xSemaphoreGive(_wifiMutex);
-        return ret;
+        // A byte held by peek() is readable now even if the socket has none.
+        return ret + (_peekPushback >= 0 ? 1 : 0);
     }
 
     int TelnetClient::rx_buffer_available() {
         return WIFI_CLIENT_READ_BUFFER_SIZE - available();
     }
 
-    int TelnetClient::read(void) {
-        if (_disconnected.load()) {
-            return -1;
-        }
-
-        xSemaphoreTake(_wifiMutex, portMAX_DELAY);
-        auto ret = _wifiClient->read();
+    // Raw socket read plus the disconnect bookkeeping.  Caller holds _wifiMutex.
+    int TelnetClient::rawReadLocked() {
+        int ret = _wifiClient->read();
         if (ret < 0) {
             // calling _wifiClient->connected() is expensive when the client is
             // connected because it calls recv() to double check, so we check
@@ -236,8 +268,69 @@ namespace WebUI {
             // Reset the counter if we have data
             _empty_reads = 0;
         }
-        xSemaphoreGive(_wifiMutex);
         return ret;
+    }
+
+    // rawReadLocked() with telnet IAC option negotiation (RFC 854) filtered out.
+    // Returns the next GCode-stream byte, or -1 when the socket has no more data.
+    int TelnetClient::filteredRead() {
+        static constexpr uint8_t IAC = 255, SB = 250, SE = 240, WILL = 251, DONT = 254;
+
+        if (_disconnected.load()) {
+            return -1;
+        }
+
+        xSemaphoreTake(_wifiMutex, portMAX_DELAY);
+        int result = -1;
+        int b;
+        while ((b = rawReadLocked()) >= 0) {
+            switch (_telnetRx) {
+                case TelnetRx::data:
+                    if (b == IAC) {
+                        _telnetRx = TelnetRx::iac;
+                        continue;
+                    }
+                    result = b;  // ordinary data byte
+                    break;
+                case TelnetRx::iac:
+                    if (b == IAC) {  // IAC IAC -> one literal 0xFF data byte
+                        _telnetRx = TelnetRx::data;
+                        result    = IAC;
+                        break;
+                    }
+                    if (b == SB) {
+                        _telnetRx = TelnetRx::sb;
+                    } else if (b >= WILL && b <= DONT) {
+                        _telnetRx = TelnetRx::opt;  // WILL/WONT/DO/DONT: one option byte follows
+                    } else {
+                        _telnetRx = TelnetRx::data;  // 2-byte command (NOP, DM, IP, ...): done
+                    }
+                    continue;
+                case TelnetRx::opt:  // option byte after WILL/WONT/DO/DONT
+                    _telnetRx = TelnetRx::data;
+                    continue;
+                case TelnetRx::sb:  // subnegotiation payload - discard until IAC SE
+                    if (b == IAC) {
+                        _telnetRx = TelnetRx::sbIac;
+                    }
+                    continue;
+                case TelnetRx::sbIac:
+                    _telnetRx = (b == IAC) ? TelnetRx::sb : TelnetRx::data;  // IAC IAC stays in SB; IAC SE ends it
+                    continue;
+            }
+            break;  // produced a data byte
+        }
+        xSemaphoreGive(_wifiMutex);
+        return result;
+    }
+
+    int TelnetClient::read(void) {
+        if (_peekPushback >= 0) {
+            int c         = _peekPushback;
+            _peekPushback = -1;
+            return c;
+        }
+        return filteredRead();
     }
 
     TelnetClient::~TelnetClient() {

@@ -21,16 +21,18 @@ def buildEmbeddedPage():
     print('Building embedded web page')
     return subprocess.run(["python", "build.py"], cwd="embedded").returncode
 
-def buildEnv(pioEnv, verbose=True, extraArgs=None):
+def buildEnv(pioEnv, verbose=True, extraArgs=None, env=None):
     cmd = ['platformio','run', '--disable-auto-clean', '-e', pioEnv]
     if extraArgs:
         cmd.append(extraArgs)
     displayName = pioEnv
     print('Building firmware for ' + displayName)
+    if env is None:
+        env = environ
     if verbose:
-        app = subprocess.Popen(cmd, env=environ)
+        app = subprocess.Popen(cmd, env=env)
     else:
-        app = subprocess.Popen(cmd, env=environ, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        app = subprocess.Popen(cmd, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         for line in app.stdout:
             line = line.decode('utf8')
             if "Took" in line or 'Uploading' in line or ("error" in line.lower() and "Compiling" not in line):
@@ -39,15 +41,17 @@ def buildEnv(pioEnv, verbose=True, extraArgs=None):
     print()
     return app.returncode
 
-def buildFs(pioEnv, verbose=verbose, extraArgs=None):
+def buildFs(pioEnv, verbose=verbose, extraArgs=None, env=None):
     cmd = ['platformio','run', '--disable-auto-clean', '-e', pioEnv, '-t', 'buildfs']
     if extraArgs:
         cmd.append(extraArgs)
     print('Building file system for ' + pioEnv)
+    if env is None:
+        env = environ
     if verbose:
-        app = subprocess.Popen(cmd, env=environ)
+        app = subprocess.Popen(cmd, env=env)
     else:
-        app = subprocess.Popen(cmd, env=environ, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        app = subprocess.Popen(cmd, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         for line in app.stdout:
             line = line.decode('utf8')
             if "Took" in line or 'Uploading' in line or ("error" in line.lower() and "Compiling" not in line):
@@ -253,6 +257,9 @@ if configItemsResult.returncode != 0:
     print("Error: failed to generate config_items.yaml", file=sys.stderr)
     sys.exit(1)
 addDoc('config-items', configItemsPath)
+# build_config_docs.py writes a JSON copy beside the YAML (same content, for
+# browser consumers with no YAML parser).
+addDoc('config-items-json', os.path.splitext(configItemsPath)[0] + '.json')
 
 flashsize = "4m"
 
@@ -266,9 +273,10 @@ bootloader = 'bootloader.bin'
 for version in versions:
     mcu = version["mcu"]
     suffix = version["env_suffix"]
+    buildEnviron = environ
     for buildName in version["builds"]:
         envName = buildName + suffix
-        if buildEnv(envName, verbose=verbose) != 0:
+        if buildEnv(envName, verbose=verbose, env=buildEnviron) != 0:
             sys.exit(1)
         buildDir = os.path.join('.pio', 'build', envName)
         elfRelPath = os.path.join(relPath, mcu + '-' + buildName + '-' + 'firmware.elf')
@@ -296,13 +304,14 @@ for version in versions:
         addImage(mcu + '-' + buildName + '-firmware', '0x10000', 'firmware.bin', buildDir, mcu + '/' + buildName)
 
         if buildName == 'wifi':
-            if buildFs(envName, verbose=verbose) != 0:
+            if buildFs(envName, verbose=verbose, env=buildEnviron) != 0:
                sys.exit(1)
 
             # bootapp is a data partition that the bootloader and OTA use to determine which
             # image to run.  Its initial value is in a file "boot_app0.bin" in the platformio
             # framework package.  We copy it to the build directory so addImage can find it
-            bootappsrc = os.path.join(os.path.expanduser('~'),'.platformio','packages','framework-arduinoespressif32','tools','partitions', bootapp)
+            coreDir = buildEnviron.get('PLATFORMIO_CORE_DIR', os.path.join(os.path.expanduser('~'), '.platformio'))
+            bootappsrc = os.path.join(coreDir,'packages','framework-arduinoespressif32','tools','partitions', bootapp)
             shutil.copy(bootappsrc, buildDir)
 
             addImage(mcu + '-' + buildName + '-' + flashsize + '-filesystem', '0x3d0000', 'littlefs.bin', buildDir, mcu + '/' + buildName + '/' + flashsize)
@@ -310,12 +319,48 @@ for version in versions:
             addImage(mcu + '-bootloader', '0x1000' if mcu == 'esp32' else '0x0', bootloader, buildDir, mcu)
             addImage(mcu + '-bootapp', '0xe000', bootapp, buildDir, mcu)
 
+# wifi_s3_octalPSRAM is esp32s3 built against the Octal-PSRAM Arduino core
+# variant instead of Quad (see platformio.ini). It shares the same board,
+# partition table and WebUI filesystem as the regular esp32s3 'wifi' build
+# above -- confirmed byte-identical bootloader.bin/partitions.bin -- so only
+# its firmware image is unique; it reuses the esp32s3-bootloader/-bootapp/
+# -4m-partitions/-wifi-4m-filesystem images already added above instead of
+# rebuilding a filesystem or copying its own bootapp/bootloader.
+octalPsramEnv = 'wifi_s3_octalPSRAM'
+octalPsramBuildEnviron = environ
+if buildEnv(octalPsramEnv, verbose=verbose, env=octalPsramBuildEnviron) != 0:
+    sys.exit(1)
+octalPsramBuildDir = os.path.join('.pio', 'build', octalPsramEnv)
+octalPsramElfRelPath = os.path.join(relPath, 'esp32s3-wifi-octalpsram-firmware.elf')
+shutil.copy(os.path.join(octalPsramBuildDir, 'firmware.elf'), octalPsramElfRelPath)
+
+octalPsramAddrinfoDir = os.path.join(manifestRelPath, 'esp32s3', 'wifi-octalpsram')
+os.makedirs(octalPsramAddrinfoDir, exist_ok=True)
+octalPsramAddrinfoPath = os.path.join(octalPsramAddrinfoDir, 'firmware.addrinfo')
+print(f'Generating {octalPsramAddrinfoPath}')
+try:
+    generate_addrinfo(
+        elf_path=octalPsramElfRelPath,
+        output_path=octalPsramAddrinfoPath,
+        mcu='esp32s3',
+        build='wifi-octalpsram',
+        tag=tag,
+        verbose=verbose,
+    )
+except SystemExit:
+    print(f'Warning: Failed to generate .addrinfo for {octalPsramEnv}', file=sys.stderr)
+addAddrinfo('esp32s3-wifi-octalpsram-addrinfo', octalPsramAddrinfoPath)
+
+addImage('esp32s3-wifi-octalpsram-firmware', '0x10000', 'firmware.bin', octalPsramBuildDir, 'esp32s3/wifi-octalpsram')
+
 installableChoices = manifest['installable']['choices']
-def addSection(node, name, description, choice):
+def addSection(node, name, description, choice, compatible_psram=None):
     section = {
         "name": name,
         "description": description,
     }
+    if compatible_psram != None:
+        section['compatible_psram'] = compatible_psram
     if choice != None:
         section['choice-name'] = choice
         section['choices'] = []
@@ -328,9 +373,9 @@ def addMCU(name, description, choice=None):
     mcuChoices = addSection(installableChoices, name, description, choice)
 
 variantChoices = None
-def addVariant(variant, description, choice=None):
+def addVariant(variant, description, choice=None, compatible_psram=None):
     global variantChoices
-    variantChoices = addSection(mcuChoices, variant, description, choice)
+    variantChoices = addSection(mcuChoices, variant, description, choice, compatible_psram)
 
 def addInstallable(install_type, erase, images):
     for image in images:
@@ -371,28 +416,74 @@ def makeManifest():
     mcu = "esp32"
     addMCU(mcu, "ESP32-WROOM", "Firmware variant")
 
-    addVariant("wifi", "Supports WiFi and WebUI", "Installation type")
+    # Classic ESP32 has no PSRAM support at all, on any of these variants
+    # (the web installer's efuse detection only runs on ESP32-S3 anyway, so
+    # this is never actually consulted for filtering -- listed for
+    # documentation accuracy).
+    # firmware-update also rewrites the bootloader and boot_app0 (otadata), but
+    # not the partition table or anything that holds NVS / filesystem data:
+    # - bootloader: keeps the bootloader's IDF version matched to the app's
+    #   (needed when the classic esp32 envs moved from IDF 4.4 to IDF 5.5).
+    #   Written over serial in ROM download mode, so an interrupted write is
+    #   recoverable by re-running the installer.
+    # - boot_app0: makes the bootloader boot app0 (0x10000), which is where
+    #   the new firmware is written.  Without it, a board that last took a
+    #   WebUI OTA into app1 would keep booting the old firmware.
+    addVariant("wifi", "Supports WiFi and WebUI", "Installation type", compatible_psram=["none"])
     addInstallable(fresh_install, True, [mcu + "-4m-partitions", mcu + "-bootloader", mcu + "-bootapp", mcu + "-wifi-firmware", mcu + "-wifi-4m-filesystem"])
-    addInstallable(firmware_update, False, [mcu + "-wifi-firmware"])
+    addInstallable(firmware_update, False, [mcu + "-bootloader", mcu + "-bootapp", mcu + "-wifi-firmware"])
 
-    addVariant("bt", "Supports Bluetooth serial", "Installation type")
+    addVariant("bt", "Supports Bluetooth serial", "Installation type", compatible_psram=["none"])
     addInstallable(fresh_install, True, [mcu + "-4m-partitions", mcu + "-bootloader", mcu + "-bootapp", mcu + "-bt-firmware"])
-    addInstallable(firmware_update, False, [mcu + "-bt-firmware"])
+    addInstallable(firmware_update, False, [mcu + "-bootloader", mcu + "-bootapp", mcu + "-bt-firmware"])
 
-    addVariant("noradio", "Supports neither WiFi nor Bluetooth", "Installation type")
+    addVariant("noradio", "Supports neither WiFi nor Bluetooth", "Installation type", compatible_psram=["none"])
     addInstallable(fresh_install, True, [mcu + "-4m-partitions", mcu + "-bootloader", mcu + "-bootapp", mcu + "-noradio-firmware"])
-    addInstallable(firmware_update, False, [mcu + "-noradio-firmware"])
+    addInstallable(firmware_update, False, [mcu + "-bootloader", mcu + "-bootapp", mcu + "-noradio-firmware"])
 
     mcu = "esp32s3"
     addMCU(mcu, "ESP32-S3-WROOM-1", "Firmware variant")
 
-    addVariant("wifi", "Supports WiFi and WebUI", "Installation type")
+    # "compatible_psram" lists the module PSRAM types (as reported by the
+    # web installer's efuse detection: "none", "quad", "octal") each
+    # variant should be *offered* for -- not just which one it enables
+    # PSRAM on. "wifi"/"noradio" use the Quad-PSRAM core (memory_type=
+    # qio_qspi): PSRAM is only actually enabled on Quad modules, but the
+    # build still boots fine (without PSRAM) on none/Octal modules, same as
+    # it always has, so it stays universally offered.
+    #
+    # "wifi-octalpsram" (memory_type=qio_opi) only ever helps on Octal
+    # modules (R8/R16) -- offering it for none/Quad modules would be
+    # actively misleading, since it can't enable PSRAM there either -- so
+    # its compatible_psram is Octal-only. GPIO 33-37 is where Octal PSRAM
+    # lives electrically; a board using those pins for something else
+    # should not pick this variant even on Octal hardware, but that's a
+    # per-config fact the installer/manifest has no way to know, so it's
+    # called out in the description text instead of encoded as data.
+    addVariant("wifi", "Supports WiFi and WebUI", "Installation type", compatible_psram=["none", "quad", "octal"])
     addInstallable(fresh_install, True, [mcu + "-4m-partitions", mcu + "-bootloader", mcu + "-bootapp", mcu + "-wifi-firmware", mcu + "-wifi-4m-filesystem"])
-    addInstallable(firmware_update, False, [mcu + "-wifi-firmware"])
+    # firmware-update rewrites boot_app0 for the same reason as on esp32
+    # above; the bootloader's IDF version already matches, so it is left alone
+    addInstallable(firmware_update, False, [mcu + "-bootapp", mcu + "-wifi-firmware"])
 
-    addVariant("noradio", "Does not support WiFi", "Installation type")
+    # Shares the plain "wifi" build's bootloader, partition table, and
+    # filesystem image -- only the firmware differs.
+    addVariant(
+        "wifi-octalpsram",
+        "Supports WiFi and WebUI, with Octal PSRAM enabled (for modules with Octal PSRAM, e.g. N8R8/N16R16V). "
+        "Do not choose this if your configuration uses any of GPIO 33-37 -- they conflict with Octal PSRAM.",
+        "Installation type",
+        compatible_psram=["octal"]
+    )
+    addInstallable(fresh_install, True, [mcu + "-4m-partitions", mcu + "-bootloader", mcu + "-bootapp", mcu + "-wifi-octalpsram-firmware", mcu + "-wifi-4m-filesystem"])
+    addInstallable(firmware_update, False, [mcu + "-bootapp", mcu + "-wifi-octalpsram-firmware"])
+
+    # noradio_s3 extends common_esp32s3 with no memory_type override, so it
+    # gets the same Quad-PSRAM core as "wifi" above -- same universal
+    # compatibility.
+    addVariant("noradio", "Does not support WiFi", "Installation type", compatible_psram=["none", "quad", "octal"])
     addInstallable(fresh_install, True, [mcu + "-4m-partitions", mcu + "-bootloader", mcu + "-bootapp", mcu + "-noradio-firmware"])
-    addInstallable(firmware_update, False, [mcu + "-noradio-firmware"])
+    addInstallable(firmware_update, False, [mcu + "-bootapp", mcu + "-noradio-firmware"])
 
     addFile("WebUI-2", "/localfs/index.html.gz", "index-webui-2.html.gz", os.path.join("release", "current", "data"), "data")
     addFile("WebUI-3", "/localfs/index.html.gz", "index-webui-3.html.gz", os.path.join("release", "current", "data"), "data")
@@ -444,9 +535,10 @@ for platform in ['win64', 'posix']:
 
         pioPath = os.path.join('.pio', 'build')
 
-        # Put boot_app binary in the archive.  It is data, and the same for all MCUs and variants
-        tools = os.path.join(os.path.expanduser('~'),'.platformio','packages','framework-arduinoespressif32','tools')
-        zipObj.write(os.path.join(tools, "partitions", bootapp), os.path.join(zipDirName, 'common', bootapp))
+        # Put boot_app binary in the archive.  It is data, and the same for all MCUs and variants.
+        # Use the copy the manifest step put in the esp32 wifi build directory (taken from that
+        # build's PLATFORMIO_CORE_DIR), so the zip and the manifest ship the same file.
+        zipObj.write(os.path.join(pioPath, 'wifi', bootapp), os.path.join(zipDirName, 'common', bootapp))
 
         for secFuses in ['SecurityFusesOK.bin', 'SecurityFusesOK0.bin']:
             zipObj.write(os.path.join(sharedPath, 'common', secFuses), os.path.join(zipDirName, 'common', secFuses))

@@ -65,8 +65,8 @@ namespace WebUI {
         // Used by js/statusdlg.js
         static Error showSysStatsJSON(const char* parameter, AuthenticationLevel auth_level, Channel& out) {  // ESP420
 
-            // Tagged so a raw serial-shaped channel (UART, or this wasm
-            // port's ShimChannel) wraps the output in [JSON:...] lines,
+            // Tagged so a raw serial-shaped channel (UART) wraps the
+            // output in [JSON:...] lines,
             // distinguishing JSON payload lines from the ok/error line that
             // terminates the command -- see UartChannel::out_acked(). Over
             // WSChannel/WebClient (real WebSocket/HTTP), the tag is a no-op:
@@ -132,7 +132,7 @@ namespace WebUI {
                 return Error::InvalidValue;
             }
 
-            Error ret = do_command_or_setting(p, v, auth_level, out);
+            Error ret = do_command_or_setting(p, v, true, auth_level, out);
             if (isJSON) {
                 send_json_command_response(out, 401, ret == Error::Ok, errorString(ret));
             }
@@ -230,15 +230,15 @@ namespace WebUI {
             // RU - need user or admin password to read
             // WU - need user or admin password to set
             // WA - need admin password to set
-            new WebCommand(NULL, WEBCMD, WU, "ESP420", "System/Stats", showSysStats, anyState);
+            new WebReportCommand(NULL, WEBCMD, WU, "ESP420", "System/Stats", showSysStats, anyState);
             new WebCommand("RESTART", WEBCMD, WA, "ESP444", "System/Control", setSystemMode);
 
             //      new WebCommand("ON|OFF", WEBCMD, WA, "ESP115", "Radio/State", setRadioState);
 
             new WebCommand("P=position T=type V=value", WEBCMD, WA, "ESP401", "WebUI/Set", setWebSetting);
-            new WebCommand(NULL, WEBCMD, WU, "ESP400", "WebUI/List", listSettings, anyState);
-            new WebCommand(NULL, WEBCMD, WG, "ESP0", "WebUI/Help", showWebHelp, anyState);
-            new WebCommand(NULL, WEBCMD, WG, "ESP", "WebUI/Help", showWebHelp, anyState);
+            new WebReportCommand(NULL, WEBCMD, WU, "ESP400", "WebUI/List", listSettings, anyState);
+            new WebReportCommand(NULL, WEBCMD, WG, "ESP0", "WebUI/Help", showWebHelp, anyState);
+            new WebReportCommand(NULL, WEBCMD, WG, "ESP", "WebUI/Help", showWebHelp, anyState);
         }
     };
     ModuleFactory::InstanceBuilder<WebCommands> web_commands_module __attribute__((init_priority(103))) ("web_commands", true);

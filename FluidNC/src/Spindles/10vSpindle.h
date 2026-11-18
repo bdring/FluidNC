@@ -29,6 +29,7 @@ namespace Spindles {
         void init() override;
         void config_message() override;
         void setSpeedfromISR(uint32_t dev_speed) override;
+        IsrSpeedFn isr_speed_fn() override;
 
         void deinit() override;
 
@@ -45,16 +46,21 @@ namespace Spindles {
 
             // @config forward_pin
             // @default NO_PIN
+            // @pin_attributes output
             // Signals forward rotation when using separate forward/reverse pins. May
             // remain on after M5; turns off after M4.
             handler.item("forward_pin", _forward_pin);
 
             // @config reverse_pin
             // @default NO_PIN
+            // @pin_attributes output
             // Signals reverse rotation when using separate forward/reverse pins. May
             // remain on after M5; turns off after M3.
             handler.item("reverse_pin", _reverse_pin);
 
+            // @default_for speed_map
+            // @default 0=0% 0=30% 6000=30% 20000=100%
+            // @default_note applied by _10v::init() only when unset -- shelf: flat 30% to 6000, then linear to 20000=100%
             PWM::group(handler);
         }
 
