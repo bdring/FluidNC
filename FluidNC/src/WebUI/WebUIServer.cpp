@@ -1774,11 +1774,7 @@ namespace WebUI {
         }
         if ((millis() - start_time) > 10000) {
             uint32_t heapsize = xPortGetFreeHeapSize();
-#if !HOSTED
-            log_verbose("memory: " << heapsize << " min: " << heapLowWater << " psram: " << (psramFound() ? ESP.getFreePsram() : 0));
-#else
             log_verbose("memory: " << heapsize << " min: " << heapLowWater);
-#endif
             if (_socket_server) {
                 _socket_server->cleanupClients(WEBUI_MAX_WS_CLIENTS);
                 WSChannels::sendPing();
