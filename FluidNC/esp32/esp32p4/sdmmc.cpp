@@ -3,8 +3,8 @@
 
 // SD card driver for boards whose TF/microSD slot is wired to the ESP32-P4's
 // SDMMC peripheral (native 4-bit SD bus: CLK/CMD/D0-D3) instead of SPI mode
-// -- e.g. the Waveshare ESP32-P4-ETH, whose docs say the slot uses "SDIO 3.0
-// interface protocol". This replaces esp32/sdspi.cpp for P4 (excluded from
+// -- e.g. the Waveshare ESP32-P4-ETH and ESP32-P4-WIFI6, whose docs say the
+// slot uses "SDIO 3.0 interface protocol". This replaces esp32/sdspi.cpp for P4 (excluded from
 // the P4 build_src_filter in platformio.ini) rather than extending it,
 // since the two peripherals don't share an API shape (SPI has a chip-select
 // and shares a bus with other devices; SDMMC doesn't). Same public
@@ -27,6 +27,7 @@
 #include <ff.h>
 #include <sdmmc_cmd.h>
 #include <driver/sdmmc_host.h>
+#include <soc/sdmmc_pins.h>
 #include <driver/gpio.h>
 #include <sd_pwr_ctrl_by_on_chip_ldo.h>
 #include <esp_error.hpp>
@@ -35,10 +36,12 @@
 #include "Driver/delay_usecs.h"
 #include "Config.h"
 
-// Confirmed against the real Waveshare ESP32-P4-ETH board. Match
-// Espressif's own SDMMC_SLOT_CONFIG_DEFAULT() for ESP32-P4 (see
-// esp_driver_sdmmc/include/driver/sdmmc_default_configs.h) and the
-// Waveshare ESP32-P4-Platform repo's SDMMC example Kconfig defaults.
+// Confirmed against the real Waveshare ESP32-P4-ETH board; the ESP32-P4-WIFI6
+// uses the same pins.  They are SDMMC slot 0's IOMUX pins, so slot 0 is used
+// with no GPIO-matrix routing.  Slot 1 must stay free: ESP-Hosted uses it for
+// the SDIO link to the WiFi co-processor (ESP32-C6) on boards that have one.
+// Arduino's SD_MMC makes the same choice on P4 (BOARD_SDMMC_SLOT 0).  The
+// constants document the wiring; the IOMUX fixes the actual pins.
 static constexpr gpio_num_t SD_PIN_CLK = GPIO_NUM_43;
 static constexpr gpio_num_t SD_PIN_CMD = GPIO_NUM_44;
 static constexpr gpio_num_t SD_PIN_D0  = GPIO_NUM_39;
@@ -111,7 +114,11 @@ fail:
     return err;
 }
 
-sdmmc_host_t host_config = SDMMC_HOST_DEFAULT();
+sdmmc_host_t host_config = []() {
+    sdmmc_host_t h = SDMMC_HOST_DEFAULT();
+    h.slot         = SDMMC_HOST_SLOT_0;
+    return h;
+}();
 
 // Built once and applied to the host via sdmmc_host_init_slot() once, in
 // sd_init_slot() -- slot/GPIO-matrix configuration isn't designed to be
@@ -119,14 +126,26 @@ sdmmc_host_t host_config = SDMMC_HOST_DEFAULT();
 // its own ESP_ERR_INVALID_STATE; see sd_mount()'s bus-width reset instead,
 // which targets the actual stale state without touching the slot).
 static sdmmc_slot_config_t slot_config = []() {
+    // Slot 0 pins are fixed by the IOMUX (CLK 43, CMD 44, D0-D3 39-42).
+    // Leaving the pin fields unset (0, not GPIO_NUM_NC, which IDF's
+    // s_check_pin_not_set() would treat as set) selects the IOMUX path, as
+    // Arduino's SD_MMC does.
+    static_assert(SD_PIN_CLK == SDMMC_SLOT0_IOMUX_PIN_NUM_CLK && SD_PIN_CMD == SDMMC_SLOT0_IOMUX_PIN_NUM_CMD &&
+                      SD_PIN_D0 == SDMMC_SLOT0_IOMUX_PIN_NUM_D0 && SD_PIN_D1 == SDMMC_SLOT0_IOMUX_PIN_NUM_D1 &&
+                      SD_PIN_D2 == SDMMC_SLOT0_IOMUX_PIN_NUM_D2 && SD_PIN_D3 == SDMMC_SLOT0_IOMUX_PIN_NUM_D3,
+                  "SD pins must be SDMMC slot 0's IOMUX pins");
     sdmmc_slot_config_t c = SDMMC_SLOT_CONFIG_DEFAULT();
-    c.clk                 = SD_PIN_CLK;
-    c.cmd                 = SD_PIN_CMD;
-    c.d0                  = SD_PIN_D0;
-    c.d1                  = SD_PIN_D1;
-    c.d2                  = SD_PIN_D2;
-    c.d3                  = SD_PIN_D3;
-    c.width                = 4;
+    c.clk                 = GPIO_NUM_0;
+    c.cmd                 = GPIO_NUM_0;
+    c.d0                  = GPIO_NUM_0;
+    c.d1                  = GPIO_NUM_0;
+    c.d2                  = GPIO_NUM_0;
+    c.d3                  = GPIO_NUM_0;
+    c.d4                  = GPIO_NUM_0;
+    c.d5                  = GPIO_NUM_0;
+    c.d6                  = GPIO_NUM_0;
+    c.d7                  = GPIO_NUM_0;
+    c.width               = 4;
     // The internal pullups are not sufficient for reliable operation --
     // this board's slot has real pullups on the bus -- but enabling them
     // too doesn't hurt.
