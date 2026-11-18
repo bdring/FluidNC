@@ -18,7 +18,7 @@ bool localfs_format(const std::string fsname) {
 }
 bool localfs_mount() {
     SDVolume.prefix = "native_sd";
-    LocalFS.prefix = "native_localfs";
+    LocalFS.prefix  = "native_localfs";
     if (stdfs::is_directory(LocalFS.prefix)) {
         return true;
     }
