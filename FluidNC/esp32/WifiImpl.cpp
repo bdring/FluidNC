@@ -16,6 +16,9 @@
 #    include <cstring>
 #    ifdef CONFIG_ESP_WIFI_REMOTE_ENABLED
 #        include <esp32-hal-hosted.h>
+#        include <memory>
+#        include "../src/FileStream.h"
+#        include "wdt.h"  // feed_watchdog
 #    endif
 
 #    if ESP_IDF_VERSION_MAJOR >= 5
@@ -331,6 +334,79 @@ namespace WebUI {
             }
 #    endif
         }
+
+#    ifdef CONFIG_ESP_WIFI_REMOTE_ENABLED
+        bool hasCoprocessor() const override { return true; }
+
+        // Send a co-processor firmware image from a file to the co-processor
+        // over the SDIO link, as Arduino's ESP_HostedOTA does after its
+        // download.  The controller does not download the image itself: an
+        // HTTPS session needs more internal RAM than is free with WiFi up.
+        // The co-processor runs the new image after it is reset, i.e. when
+        // FluidNC restarts.
+        Error updateCoprocessor(const char* path, Channel& out) override {
+            if (!hostedIsInitialized()) {
+                log_error_to(out, "WiFi co-processor not responding");
+                return Error::UploadFailed;
+            }
+            if (!path || !*path) {
+                bool     stale = hostedHasUpdate();  // also refreshes the co-processor version
+                uint32_t hmaj, hmin, hpat, smaj, smin, spat;
+                hostedGetHostVersion(&hmaj, &hmin, &hpat);
+                hostedGetSlaveVersion(&smaj, &smin, &spat);
+                log_info_to(out, "WiFi co-processor fw " << smaj << "." << smin << "." << spat << ", host " << hmaj << "." << hmin << "." << hpat);
+                log_info_to(out, (stale ? "Update image: " : "Matching image: ") << hostedGetUpdateURL());
+                return Error::Ok;
+            }
+
+            std::unique_ptr<FileStream> file;
+            try {
+                file.reset(new FileStream(path, "r", SDVolume));
+            } catch (...) {
+                log_error_to(out, "Cannot open " << path);
+                return Error::FsFailedOpenFile;
+            }
+            size_t size = file->size();
+            if (size == 0) {
+                log_error_to(out, path << " is empty");
+                return Error::FsFailedRead;
+            }
+
+            if (!hostedBeginUpdate()) {
+                log_error_to(out, "Co-processor update begin failed");
+                return Error::UploadFailed;
+            }
+            constexpr size_t           chunk = 2048;
+            std::unique_ptr<uint8_t[]> buf(new uint8_t[chunk]);
+            int                        last_pct = 0;
+            for (size_t done = 0; done < size;) {
+                int got = file->read(buf.get(), std::min(chunk, size - done));
+                if (got <= 0) {
+                    log_error_to(out, "Read failed at " << done);
+                    return Error::FsFailedRead;
+                }
+                if (!hostedWriteUpdate(buf.get(), got)) {
+                    log_error_to(out, "Co-processor update write failed at " << done);
+                    return Error::UploadFailed;
+                }
+                done += got;
+                feed_watchdog();
+                int pct = int((uint64_t(done) * 100) / size);
+                if (pct / 25 != last_pct / 25) {
+                    log_info_to(out, "Co-processor update " << pct << "%");
+                    last_pct = pct;
+                }
+            }
+            file.reset();
+
+            if (!hostedEndUpdate() || !hostedActivateUpdate()) {
+                log_error_to(out, "Co-processor update finish failed");
+                return Error::UploadFailed;
+            }
+            log_info_to(out, "WiFi co-processor updated; restart to use it");
+            return Error::Ok;
+        }
+#    endif
 
         void prepareStartSta(int staMinSecurity, bool fastScan, const char* apCountry) override {
             (void)apCountry;

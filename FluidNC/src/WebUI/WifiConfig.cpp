@@ -672,6 +672,10 @@ namespace WebUI {
 
         // Used by js/scanwifidlg.js
 
+        static Error updateCoprocessor(const char* parameter, AuthenticationLevel auth_level, Channel& out) {
+            return wifiImpl().updateCoprocessor(parameter, out);
+        }
+
         static Error listAPs(const char* parameter, AuthenticationLevel auth_level, Channel& out) {  // ESP410
             (void)auth_level;
             bool jsonWrapper = parameter != NULL && strstr(parameter, "json=yes") != NULL;
@@ -715,6 +719,9 @@ namespace WebUI {
             _ntp_enable = new EnumSetting("NTP Enable", WEBSET, WA, NULL, "NTP/Enable", false, &onoffOptions);
 
             new WebCommand(NULL, WEBCMD, WU, "ESP410", "WiFi/ListAPs", listAPs);
+            if (wifiImpl().hasCoprocessor()) {
+                new WebCommand("[=path]", WEBCMD, WA, NULL, "WiFi/UpdateCoprocessor", updateCoprocessor);
+            }
             new WebReportCommand(NULL, WEBCMD, WG, NULL, "wifi/status", showWiFiStatus, anyState);
             new WebReportCommand(NULL, WEBCMD, WG, "ESP800", "Firmware/Info", showFwInfo, anyState);
 
