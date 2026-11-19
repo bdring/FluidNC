@@ -21,7 +21,12 @@ namespace WebUI {
     };
 
     extern EnumSetting* _network_type;
-    NetworkType         networkType();
+
+    // The selected interface.  Valid from settings_init() on, including
+    // during config load, before the $network/type setting object exists:
+    // board pin reservations (esp32/esp32p4/GPIOCapabilities.cpp) depend on
+    // it.  Weak for the same reason as networkReady() below.
+    NetworkType networkType() __attribute__((weak));
 
     // True if the currently-selected network interface ($network/type) is
     // turned on, regardless of link/IP state. Services like TelnetServer
