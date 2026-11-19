@@ -51,7 +51,7 @@ void LCDChannel::init() {
 
     lv_display_t* display = lcd_display_init();
     if (!display) {
-        log_error(name() << ": display init failed");
+        log_info(name() << ": no display");
         return;
     }
 

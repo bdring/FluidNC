@@ -14,6 +14,9 @@
 #    include <esp_ota_ops.h>
 #    include <esp_idf_version.h>
 #    include <cstring>
+#    ifdef CONFIG_ESP_WIFI_REMOTE_ENABLED
+#        include <esp32-hal-hosted.h>
+#    endif
 
 #    if ESP_IDF_VERSION_MAJOR >= 5
 #        include <esp_wifi.h>
@@ -86,6 +89,28 @@ namespace WebUI {
                 log_debug_to(Console, "WiFi event: " << (int)event);
                 break;
         }
+    }
+
+    // On chips without a WiFi radio (ESP32-P4), WiFi runs on a co-processor
+    // over ESP-Hosted, which WiFi.mode() starts.  Report it once, so a
+    // co-processor with no or mismatched firmware is visible at boot.
+    static void logWifiCoprocessor() {
+#    ifdef CONFIG_ESP_WIFI_REMOTE_ENABLED
+        static bool logged = false;
+        if (logged) {
+            return;
+        }
+        logged = true;
+        if (!hostedIsInitialized()) {
+            log_error("WiFi co-processor not responding");
+            return;
+        }
+        uint32_t hmaj, hmin, hpat, smaj, smin, spat;
+        hostedGetHostVersion(&hmaj, &hmin, &hpat);
+        hostedGetSlaveVersion(&smaj, &smin, &spat);
+        log_info("WiFi co-processor " << hostedGetSlaveTargetName() << " fw " << smaj << "." << smin << "." << spat << ", host " << hmaj
+                                      << "." << hmin << "." << hpat);
+#    endif
     }
 
     class Esp32WifiImpl : public WifiImpl {
@@ -309,6 +334,7 @@ namespace WebUI {
 
         void prepareStartSta(int staMinSecurity, bool fastScan, const char* apCountry) override {
             (void)apCountry;
+            logWifiCoprocessor();
             WiFi.enableAP(false);
             WiFi.setMinSecurity(static_cast<wifi_auth_mode_t>(staMinSecurity));
             WiFi.setScanMethod(fastScan ? WIFI_FAST_SCAN : WIFI_ALL_CHANNEL_SCAN);
@@ -333,6 +359,7 @@ namespace WebUI {
         }
 
         void prepareStartAp(const char* apCountry) override {
+            logWifiCoprocessor();
             WiFi.enableSTA(false);
             if (apCountry && ESP_OK != esp_wifi_set_country_code(apCountry, true)) {
                 log_error("failed to set Wifi regulatory domain to " << apCountry);

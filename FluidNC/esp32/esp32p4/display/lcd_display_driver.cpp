@@ -125,6 +125,13 @@ static void onIndevClicked(lv_event_t* e) {
 
 lv_display_t* lcd_display_init() {
     DEV_I2C_Port port = DEV_I2C_Init();
+    // The panel-control writes below use ESP_ERROR_CHECK and abort if
+    // nothing answers, so check that a panel is attached first.
+    if (i2c_master_probe(port.bus, display_cfg.i2c_address, 100) != ESP_OK) {
+        i2c_master_bus_rm_device(port.dev);
+        i2c_del_master_bus(port.bus);
+        return nullptr;
+    }
     display_init(port);
     tp_handle = touch_gt911_init(port);
     beeper_init();
