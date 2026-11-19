@@ -18,7 +18,7 @@
 #        include <esp32-hal-hosted.h>
 #        include <memory>
 #        include "../src/FileStream.h"
-#        include "wdt.h"  // feed_watchdog
+#        include "Driver/watchdog.h"  // feed_watchdog(), WatchdogSuspend
 #    endif
 
 #    if ESP_IDF_VERSION_MAJOR >= 5
@@ -399,9 +399,20 @@ namespace WebUI {
             }
             file.reset();
 
-            if (!hostedEndUpdate() || !hostedActivateUpdate()) {
-                log_error_to(out, "Co-processor update finish failed");
-                return Error::UploadFailed;
+            // Ending verifies the image on the co-processor, and activating
+            // reboots it; firmware older than 2.6 does not answer the
+            // activate request, so that waits out the RPC timeout.  Neither
+            // can feed the watchdog.
+            {
+                WatchdogSuspend ws;
+                if (!hostedEndUpdate()) {
+                    log_error_to(out, "Co-processor update end failed");
+                    return Error::UploadFailed;
+                }
+                if (!hostedActivateUpdate()) {
+                    log_error_to(out, "Co-processor update activate failed");
+                    return Error::UploadFailed;
+                }
             }
             log_info_to(out, "WiFi co-processor updated; restart to use it");
             return Error::Ok;
