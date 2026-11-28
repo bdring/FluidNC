@@ -54,6 +54,33 @@ TEST(ReadNumberTest, OverflowRejected) {
     EXPECT_FALSE(read_number("-99999999999999999999999999999999999999999999999999", pos, result));
 }
 
+TEST(ReadNumberTest, ExpressionOverflowRejected) {
+    float  result;
+    size_t pos = 0;
+    EXPECT_FALSE(read_number("[100000000000000000000*100000000000000000000]", pos, result));  // 1e40
+}
+
+// G/M numbers must be within 0.0001 of a tenth; T within 0.0001 of an integer (issue #1969)
+TEST(NearMultipleTest, Tenths) {
+    EXPECT_TRUE(near_multiple(38.2f, 0.1));
+    EXPECT_TRUE(near_multiple(43.1f, 0.1));
+    EXPECT_TRUE(near_multiple(59.3f, 0.1));
+    EXPECT_TRUE(near_multiple(0.0001f, 0.1));
+    EXPECT_TRUE(near_multiple(38.200099f, 0.1));  // just inside tolerance
+    EXPECT_TRUE(near_multiple(0.99999f, 0.1));
+    EXPECT_FALSE(near_multiple(38.2002f, 0.1));   // just outside tolerance
+    EXPECT_FALSE(near_multiple(0.001f, 0.1));
+    EXPECT_FALSE(near_multiple(1.001f, 0.1));
+    EXPECT_FALSE(near_multiple(1.15f, 0.1));
+}
+
+TEST(NearMultipleTest, Integers) {
+    EXPECT_TRUE(near_multiple(3.0f, 1.0));
+    EXPECT_TRUE(near_multiple(2.99995f, 1.0));
+    EXPECT_FALSE(near_multiple(0.001f, 1.0));
+    EXPECT_FALSE(near_multiple(0.5f, 1.0));
+}
+
 TEST(ReadNumberTest, LargeButFiniteAccepted) {
     float  result;
     size_t pos = 0;

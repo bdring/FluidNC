@@ -24,7 +24,6 @@
 
 #include <string.h>  // memset
 #include <math.h>    // sqrt etc.
-#include <cmath>     // std::isfinite
 #include <vector>
 
 // Allow iteration over CoordIndex values
@@ -524,7 +523,7 @@ Error gc_execute_line(const char* input_line, Channel& channel) {
             return Error::ExpectedCommandLetter;  // [Expected word letter]
         }
         pos++;
-        if (!read_number(line, pos, value) || !std::isfinite(value)) {
+        if (!read_number(line, pos, value)) {
             return Error::BadNumberFormat;  // [Expected word value]
         }
         if (gc_state.skip_blocks && letter != 'O') {
@@ -541,11 +540,14 @@ Error gc_execute_line(const char* input_line, Channel& channel) {
         int_value = static_cast<int32_t>(truncf(value));
         mantissa  = lroundf(100 * (value - int_value));  // Compute mantissa for Gxx.x commands.
         if (letter == 'G' || letter == 'M') {
-            // Like LinuxCNC, G and M numbers must be within 0.0001 of a whole tenth
-            float tenths = value * 10.0f;
-            if (fabsf(tenths - roundf(tenths)) > 0.001f) {
+            // Like LinuxCNC, G and M numbers must be within 0.0001 of a whole tenth,
+            // and are snapped to that tenth (so G0.99999 is G1).
+            if (!near_multiple(value, 0.1)) {
                 return Error::GcodeCommandValueNotInteger;
             }
+            int32_t tenths = lroundf(value * 10.0f);
+            int_value      = tenths / 10;
+            mantissa       = (tenths % 10) * 10;
         }
         // NOTE: Rounding must be used to catch small floating point errors.
         // Check if the g-code word is supported or errors due to modal group violations or has
@@ -1063,13 +1065,13 @@ Error gc_execute_line(const char* input_line, Channel& channel) {
                         break;
                     case 'T':
                         axis_word_bit = GCodeWord::T;
-                        if (mantissa > 0) {
+                        if (!near_multiple(value, 1.0)) {
                             return Error::GcodeCommandValueNotInteger;
                         }
                         if (value > MaxToolNumber) {
                             return Error::GcodeMaxValueExceeded;
                         }
-                        gc_state.selected_tool = int_value;
+                        gc_state.selected_tool = lroundf(value);
                         break;
                     case 'U':
                         if (n_axis > U_AXIS) {
