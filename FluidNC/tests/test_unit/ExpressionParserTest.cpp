@@ -5,6 +5,8 @@
 #include "gtest/gtest.h"
 #include "LinuxCNCParser.h"
 #include "Parameters.h"
+#include "Error.h"
+#include "Expression.h"
 #include <cmath>
 
 namespace {
@@ -58,6 +60,13 @@ TEST(ReadNumberTest, ExpressionOverflowRejected) {
     float  result;
     size_t pos = 0;
     EXPECT_FALSE(read_number("[100000000000000000000*100000000000000000000]", pos, result));  // 1e40
+}
+
+// expression() itself rejects non-finite results, for callers like O-word conditions
+TEST(ExpressionTest, NonFiniteResultRejected) {
+    float  result;
+    size_t pos = 0;
+    EXPECT_EQ(expression("[100000000000000000000*100000000000000000000]", pos, result), Error::ExpressionInvalidResult);
 }
 
 // G/M numbers must be within 0.0001 of a tenth; T within 0.0001 of an integer (issue #1969)

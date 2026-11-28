@@ -733,6 +733,9 @@ Error expression(const char* line, size_t& pos, float& value) {
         }
     }
 
+    if (!std::isfinite(values[0])) {
+        return Error::ExpressionInvalidResult;  // Overflow or NaN
+    }
     value = values[0];
 
     return Error::Ok;
