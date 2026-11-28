@@ -45,6 +45,22 @@ TEST(ReadNumberTest, NegativeFloat) {
     EXPECT_TRUE(approx_equal(result, -123.456f));
 }
 
+// Literals too large for float must be rejected, not turned into +/-Inf (issue #1969)
+TEST(ReadNumberTest, OverflowRejected) {
+    float  result;
+    size_t pos = 0;
+    EXPECT_FALSE(read_number("99999999999999999999999999999999999999999999999999", pos, result));
+    pos = 0;
+    EXPECT_FALSE(read_number("-99999999999999999999999999999999999999999999999999", pos, result));
+}
+
+TEST(ReadNumberTest, LargeButFiniteAccepted) {
+    float  result;
+    size_t pos = 0;
+    EXPECT_TRUE(read_number("1000000000000000000000000000000", pos, result));  // 1e30
+    EXPECT_TRUE(std::isfinite(result));
+}
+
 TEST(ReadNumberTest, LeadingDecimal) {
     float  result;
     size_t pos = 0;

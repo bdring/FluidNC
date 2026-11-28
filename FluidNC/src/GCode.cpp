@@ -24,6 +24,7 @@
 
 #include <string.h>  // memset
 #include <math.h>    // sqrt etc.
+#include <cmath>     // std::isfinite
 #include <vector>
 
 // Allow iteration over CoordIndex values
@@ -193,7 +194,7 @@ static bool parse_spindle_speed_cluster(const char* line, size_t& pos, float fir
 
 // Edit GCode line in-place, removing whitespace and comments and
 // converting to uppercase
-void collapseGCode(char* line) {
+static Error collapseGCode(char* line) {
     // parenPtr, if non-NULL, is the address of the character after (
     const char* parenPtr = NULL;
     // outPtr is the address where newly-processed characters will be placed.
@@ -212,18 +213,25 @@ void collapseGCode(char* line) {
                     *inPtr = '\0';
                     gcode_comment_msg(parenPtr);
                     parenPtr = NULL;
+                    break;
                 }
-                // Strip out ) that does not follow a (
-                break;
+                return Error::GcodeBadComment;  // ) without a preceding (
             case '(':
+                if (parenPtr) {
+                    return Error::GcodeBadComment;
+                }
                 hasComment = true;
                 // Start the comment at the character after (
                 parenPtr = inPtr + 1;
                 break;
             case ';':
                 // NOTE: ';' comment to EOL is a LinuxCNC definition. Not NIST.
-                *outPtr = '\0';
-                return;
+                // A ; inside a ( comment is just part of that comment.
+                if (!parenPtr) {
+                    *outPtr = '\0';
+                    return Error::Ok;
+                }
+                break;
             case '\r':
                 // In case one sneaks in
                 break;
@@ -238,8 +246,7 @@ void collapseGCode(char* line) {
     *outPtr = '\0';
 
     if (parenPtr) {
-        // Handle unterminated ( comments
-        gcode_comment_msg(parenPtr);
+        return Error::GcodeBadComment;  // ( without a closing )
     }
     if (!hasComment && strcmp(line, "%") == 0) {
         // Per https://linuxcnc.org/docs/2.6/html/gcode/overview.html#_overview, % lines
@@ -256,6 +263,7 @@ void collapseGCode(char* line) {
         // Do not pass the % to the GCode interpreter
         *line = '\0';
     }
+    return Error::Ok;
 }
 
 void gc_ngc_changed(CoordIndex coord) {
@@ -430,7 +438,10 @@ Error gc_execute_line(const char* input_line, Channel& channel) {
     strcpy(line, input_line);
 
     // Step 0 - remove whitespace and comments and convert to upper case
-    collapseGCode(line);
+    Error status = collapseGCode(line);
+    if (status != Error::Ok) {
+        return status;
+    }
 
     /* -------------------------------------------------------------------------------------
        STEP 1: Initialize parser block struct and copy current g-code state modes. The parser
@@ -513,7 +524,7 @@ Error gc_execute_line(const char* input_line, Channel& channel) {
             return Error::ExpectedCommandLetter;  // [Expected word letter]
         }
         pos++;
-        if (!read_number(line, pos, value)) {
+        if (!read_number(line, pos, value) || !std::isfinite(value)) {
             return Error::BadNumberFormat;  // [Expected word value]
         }
         if (gc_state.skip_blocks && letter != 'O') {
@@ -529,6 +540,13 @@ Error gc_execute_line(const char* input_line, Channel& channel) {
         // Maybe update this later.
         int_value = static_cast<int32_t>(truncf(value));
         mantissa  = lroundf(100 * (value - int_value));  // Compute mantissa for Gxx.x commands.
+        if (letter == 'G' || letter == 'M') {
+            // Like LinuxCNC, G and M numbers must be within 0.0001 of a whole tenth
+            float tenths = value * 10.0f;
+            if (fabsf(tenths - roundf(tenths)) > 0.001f) {
+                return Error::GcodeCommandValueNotInteger;
+            }
+        }
         // NOTE: Rounding must be used to catch small floating point errors.
         // Check if the g-code word is supported or errors due to modal group violations or has
         // been repeated in the g-code block. If ok, update the command or record its value.
@@ -1045,6 +1063,9 @@ Error gc_execute_line(const char* input_line, Channel& channel) {
                         break;
                     case 'T':
                         axis_word_bit = GCodeWord::T;
+                        if (mantissa > 0) {
+                            return Error::GcodeCommandValueNotInteger;
+                        }
                         if (value > MaxToolNumber) {
                             return Error::GcodeMaxValueExceeded;
                         }

@@ -20,6 +20,7 @@
 #include <vector>
 #include <map>
 #include <algorithm>
+#include <cmath>
 
 #include "Expression.h"
 
@@ -551,6 +552,9 @@ bool read_float(const char* line, size_t& pos, float& result) {
     }
 
     float fval = uint_to_float(intval, exp);
+    if (!std::isfinite(fval)) {
+        return false;  // Too many digits; overflowed float range
+    }
 
     result = isnegative ? -fval : fval;
 
