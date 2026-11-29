@@ -22,6 +22,7 @@
 #endif
 
 #include "WebDAV.h"
+#include "System.h"  // inMotionState()
 #include "FsProbe.h"
 #include "FileStream.h"
 #include "HashFS.h"
@@ -33,6 +34,60 @@ using namespace asyncsrv;
 
 WebDAV::WebDAV(const std::string_view url, const Volume& volume, bool reject_metadata) :
     _url(url), _volume(volume), _reject_metadata(reject_metadata) {}
+
+FileStream*  WebDAV::_deferred[8] = {};
+portMUX_TYPE WebDAV::_deferredMux = portMUX_INITIALIZER_UNLOCKED;
+
+// Move an open file out of the request so its close/remove can wait until
+// motion stops.  Closing it here would write flash while the step engine runs.
+void WebDAV::deferFile(FileStream* file) {
+    if (!file) {
+        return;
+    }
+    bool stored = false;
+    portENTER_CRITICAL(&_deferredMux);
+    for (auto& slot : _deferred) {
+        if (!slot) {
+            slot   = file;
+            stored = true;
+            break;
+        }
+    }
+    portEXIT_CRITICAL(&_deferredMux);
+    if (!stored) {
+        log_error("WebDAV deferred cleanup queue full");
+    }
+}
+
+void WebDAV::cleanupDeferred() {
+    for (;;) {
+        if (inMotionState()) {
+            return;
+        }
+        FileStream* file = nullptr;
+        portENTER_CRITICAL(&_deferredMux);
+        for (auto& slot : _deferred) {
+            if (slot) {
+                file = slot;
+                slot = nullptr;
+                break;
+            }
+        }
+        portEXIT_CRITICAL(&_deferredMux);
+        if (!file) {
+            break;
+        }
+        if (inMotionState()) {
+            deferFile(file);
+            return;
+        }
+        FluidPath fpath = file->fpath();
+        delete file;
+        std::error_code ec;
+        stdfs::remove(fpath, ec);
+        HashFS::delete_file(fpath, false);
+    }
+}
 
 bool WebDAV::canHandle(AsyncWebServerRequest* request) const {
     if (request->url().startsWith(_url.c_str())) {
@@ -355,6 +410,32 @@ bool WebDAV::rejectMacMetadata(AsyncWebServerRequest* request, stdfs::path& path
 void WebDAV::handleRequest(AsyncWebServerRequest* request) {
     // Check if handleBody already did the work
     auto state = static_cast<RequestState*>(request->_tempObject);
+
+    if (state && state->aborted) {
+        deferFile(state->outFile);
+        state->outFile = nullptr;
+        delete state;
+        request->_tempObject = nullptr;
+        request->send(503, "text/plain", "Try again when not moving\n");
+        return;
+    }
+
+    if (inMotionState()) {
+        if (state && state->outFile) {
+            deferFile(state->outFile);
+            state->outFile = nullptr;
+            delete state;
+            request->_tempObject = nullptr;
+            request->send(503, "text/plain", "Try again when not moving\n");
+            return;
+        }
+        if (!state) {
+            request->send(503, "text/plain", "Try again when not moving\n");
+            return;
+        }
+        // A state with no file already had its response sent by handleBody.
+    }
+
     if (state) {
         if (state->outFile) {
             // The file was already opened and written in handleBody so
@@ -472,8 +553,18 @@ void WebDAV::handleBody(AsyncWebServerRequest* request, unsigned char* data, siz
         auto state = static_cast<RequestState*>(request->_tempObject);
 
         if (index == 0 && state == nullptr) {
-            state                = new RequestState { nullptr };
+            state                = new RequestState { nullptr, false };
             request->_tempObject = static_cast<void*>(state);
+        }
+        if (!state) {
+            return;
+        }
+        if (inMotionState()) {
+            state->aborted = true;
+            return;
+        }
+        if (state->aborted) {
+            return;
         }
         if (state->outFile == nullptr) {
             // parse the url to a proper path
@@ -526,8 +617,16 @@ void WebDAV::handleBody(AsyncWebServerRequest* request, unsigned char* data, siz
             }
         }
         if (state && state->outFile) {
+            if (inMotionState()) {
+                state->aborted = true;
+                return;
+            }
             auto actual = state->outFile->write(data, len);
             if (actual != len) {
+                if (inMotionState()) {
+                    state->aborted = true;
+                    return;
+                }
                 log_debug("WebDAV write failed.  Deleting file.");
                 delete state->outFile;  // Closes file
                 state->outFile = nullptr;
@@ -695,6 +794,10 @@ void WebDAV::handleGet(const FluidPath& fpath, DavResource resource, AsyncWebSer
 
 void WebDAV::handlePut(
     const FluidPath& fpath, DavResource resource, AsyncWebServerRequest* request, unsigned char* data, size_t len, size_t index, size_t total) {
+    if (inMotionState()) {
+        request->send(503, "text/plain", "Try again when not moving\n");
+        return;
+    }
     if (resource == DavResource::DIR) {
         return;
     }
