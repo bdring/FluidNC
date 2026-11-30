@@ -31,6 +31,9 @@ void protocol_init();
 // them as they complete. It is also responsible for finishing the initialization procedures.
 void protocol_main_loop();
 
+// True when the caller is running on the protocol main-loop task.
+bool protocol_is_current_task();
+
 // Checks and executes a realtime command at various stop points in main program
 void protocol_execute_realtime();
 void protocol_exec_rt_system();

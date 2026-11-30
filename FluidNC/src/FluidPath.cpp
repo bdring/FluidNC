@@ -14,7 +14,7 @@
 #include "Arduino.h"
 
 Volume SD { "sd" };
-Volume LocalFS { "localfs" };
+Volume LocalFS { "localfs", {}, true };
 
 namespace {
     SemaphoreHandle_t sd_lifecycle_lock = xSemaphoreCreateMutex();
@@ -171,7 +171,8 @@ const std::string FluidPath::canonPath(std::string_view filename, const Volume& 
 
 FluidPath::FluidPath(const std::string_view name, const Volume& fs, std::error_code* ecptr) : stdfs::path(canonPath(name, fs)) {
     auto mount = *(++begin());  // Use the path iterator to get the first component
-    _isSD = mount == "sd";
+    _isSD      = mount == "sd";
+    _isFlash   = fs.isFlash;
 
     if (_isSD) {
         if (!config->_sdCard->config_ok) {

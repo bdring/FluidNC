@@ -10,6 +10,7 @@ namespace stdfs = std::filesystem;
 struct Volume {
     const char* name;
     std::string prefix;
+    bool        isFlash = false;
 };
 extern Volume SD;
 extern Volume LocalFS;
@@ -26,7 +27,8 @@ private:
     FluidPath(const std::string_view name, const Volume& fs, std::error_code*);
 
     std::shared_ptr<SDMountState> _sd_mount_state;
-    bool                          _isSD = false;
+    bool                          _isSD    = false;
+    bool                          _isFlash = false;
 
 public:
     FluidPath(const std::string_view name, const Volume& fs, std::error_code& ec) noexcept : FluidPath(name, fs, &ec) {}
@@ -44,6 +46,8 @@ public:
     // true if there is something after the mount name.
     // /localfs/foo -> true,  /localfs -> false
     bool hasTail() { return ++(++begin()) != end(); }
+
+    bool isFlash() const { return _isFlash; }
 
     static const std::string canonPath(const std::string_view filename, const Volume& defaultFs);
 };

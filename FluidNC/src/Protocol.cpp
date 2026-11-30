@@ -97,8 +97,9 @@ static void request_safety_door() {
     rtSafetyDoor = true;
 }
 
-TaskHandle_t outputTask  = nullptr;
-TaskHandle_t pollingTask = nullptr;
+TaskHandle_t        outputTask   = nullptr;
+TaskHandle_t        pollingTask  = nullptr;
+static TaskHandle_t protocolTask = nullptr;
 
 QueueHandle_t message_queue;
 
@@ -171,6 +172,10 @@ bool poll_task_drain_one_message() {
     }
     process_one_message(message);
     return true;
+}
+
+bool protocol_is_current_task() {
+    return xTaskGetCurrentTaskHandle() == protocolTask;
 }
 
 // One line of input handed from the polling task (core 0, producer) to
@@ -476,6 +481,7 @@ static void alarm_msg(ExecAlarm alarm_code) {
 }
 
 void protocol_main_loop() {
+    protocolTask = xTaskGetCurrentTaskHandle();
     add_watchdog_to_task();
     start_polling();
 

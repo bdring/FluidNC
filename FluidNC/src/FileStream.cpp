@@ -3,8 +3,10 @@
 
 #include "FileStream.h"
 #include "Machine/MachineConfig.h"  // config->
+#include "Driver/FlashSession.h"
 
 #include <cstring>  // strchr
+#include <optional>
 
 // Writes reach this class in small pieces -- a WebUI upload arrives at about
 // the TCP segment size -- and stdio coalesces them into buffer-sized calls
@@ -64,6 +66,14 @@ void FileStream::flush() {
     // effort: Stream::flush() cannot report failure.  close() is what tells a
     // caller whether the data was written.
     if (_fd) {
+        std::optional<FlashSession> flash;
+        if (_fpath.isFlash() && mode_writes(_mode)) {
+            flash.emplace();
+            if (!*flash) {
+                _io_error = true;
+                return;
+            }
+        }
         fflush(_fd);
     }
 }
@@ -71,6 +81,14 @@ void FileStream::flush() {
 bool FileStream::close() {
     if (!_fd) {
         return !_io_error;
+    }
+    std::optional<FlashSession> flash;
+    if (_fpath.isFlash() && mode_writes(_mode)) {
+        flash.emplace();
+        if (!*flash) {
+            _io_error = true;
+            return false;
+        }
     }
     // fwrite() only fills the stdio buffer, so it reports success for data that
     // has not been written yet.  The flush is where a full filesystem actually
@@ -105,6 +123,17 @@ size_t FileStream::write(uint8_t c) {
 }
 
 size_t FileStream::write(const uint8_t* buffer, size_t length) {
+    if (!_fd || !length) {
+        return 0;
+    }
+    std::optional<FlashSession> flash;
+    if (_fpath.isFlash() && mode_writes(_mode)) {
+        flash.emplace();
+        if (!*flash) {
+            _io_error = true;
+            return 0;
+        }
+    }
     return fwrite(buffer, 1, length, _fd);
 }
 
@@ -118,7 +147,16 @@ size_t FileStream::position() {
 }
 
 void FileStream::setup(const char* mode) {
-    _fd = fopen(_fpath.string().c_str(), mode);
+    if (_fpath.isFlash() && mode_writes(mode)) {
+        FlashSession flash;
+        if (!flash) {
+            log_error("Flash write refused during motion: " << _fpath.string());
+            throw ErrorException(Error::FsFailedCreateFile);
+        }
+        _fd = fopen(_fpath.string().c_str(), mode);
+    } else {
+        _fd = fopen(_fpath.string().c_str(), mode);
+    }
 
     bool opening = strcmp(mode, "w");
     if (!_fd) {
@@ -165,11 +203,25 @@ void FileStream::set_position(size_t pos) {
 
 void FileStream::save() {
     _saved_position = position();
+    if (_fpath.isFlash() && mode_writes(_mode)) {
+        FlashSession flash;
+        if (!flash) {
+            _io_error = true;
+            return;
+        }
+    }
     fclose(_fd);
     _fd = nullptr;
 }
 
 void FileStream::restore() {
+    if (_fpath.isFlash() && mode_writes(_mode)) {
+        FlashSession flash;
+        if (!flash) {
+            _io_error = true;
+            return;
+        }
+    }
     _fd = fopen(_fpath.string().c_str(), _mode);
     if (_fd) {
         fseek(_fd, _saved_position, SEEK_SET);
@@ -186,6 +238,13 @@ void FileStream::restore() {
 
 FileStream::~FileStream() {
     if (_fd) {
+        if (_fpath.isFlash() && mode_writes(_mode)) {
+            FlashSession flash;
+            if (!flash) {
+                log_error("Flash file left open because motion is active: " << _fpath.string());
+                return;
+            }
+        }
         fclose(_fd);
     }
 }
