@@ -220,6 +220,17 @@ namespace {
         EXPECT_NEAR(cb.lines[2].end.x, 2, kEps);
     }
 
+    TEST(Toolpath, EndlessLoopStopsAtBudget) {
+        RecordingCallback cb;
+        Toolpath          tp(cb);
+        EXPECT_FALSE(tp.loadFromLines({
+            "O100 DO",
+            "G0 X1 Y0",
+            "O100 WHILE [1]",
+        }));
+        EXPECT_TRUE(tp.loadFromLines({ "G0 X1 Y0" }));
+    }
+
     TEST(Toolpath, RepeatLoopRunsFixedCount) {
         RecordingCallback cb;
         Toolpath          tp(cb);

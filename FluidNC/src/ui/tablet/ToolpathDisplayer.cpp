@@ -1,4 +1,5 @@
 #include "ToolpathDisplayer.h"
+#include "Logging.h"
 
 #include <algorithm>
 #include <cmath>
@@ -632,7 +633,9 @@ void ToolpathDisplayer::showToolpath(const std::vector<ToolpathProgramLine>& pro
     _haveLowestZ = false;  // a (possibly different) file makes any previous low stale
 
     Toolpath tp(*this);
-    tp.loadProgram(program);
+    if (!tp.loadProgram(program)) {
+        log_info("Toolpath preview truncated");
+    }
 
     render();
 }
@@ -643,7 +646,9 @@ void ToolpathDisplayer::showToolpath(const std::vector<std::string>& gcodeLines)
     _haveLowestZ = false;
 
     Toolpath tp(*this);
-    tp.loadFromLines(gcodeLines);
+    if (!tp.loadFromLines(gcodeLines)) {
+        log_info("Toolpath preview truncated");
+    }
 
     render();
 }

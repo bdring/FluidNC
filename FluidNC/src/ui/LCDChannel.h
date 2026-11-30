@@ -70,6 +70,9 @@ public:
     // handleRealtimeCharacter() directly.
     Error pollLine(char* line) override;
 
+    // Also discards queued commands, so they cannot run after a reset
+    void flushRx() override;
+
 private:
     TabletGui _gui;
 

@@ -209,16 +209,16 @@ void Toolpath::interpret(const std::vector<Word>& words) {
     }
 }
 
-void Toolpath::loadFromLines(const std::vector<std::string>& lines) {
+bool Toolpath::loadFromLines(const std::vector<std::string>& lines) {
     std::vector<ToolpathProgramLine> program;
     program.reserve(lines.size());
     for (auto& l : lines) {
         program.push_back(ToolpathProgramLine::line(l));
     }
-    loadProgram(program);
+    return loadProgram(program);
 }
 
-void Toolpath::loadProgram(const std::vector<ToolpathProgramLine>& program) {
+bool Toolpath::loadProgram(const std::vector<ToolpathProgramLine>& program) {
     _params.reset();
     _flow.reset();
     _position   = {};
@@ -232,8 +232,12 @@ void Toolpath::loadProgram(const std::vector<ToolpathProgramLine>& program) {
     // interpreter.js's flowDepthAtPush/flowcontrol_trim() usage.
     std::vector<size_t> flowDepthAtPush;
 
-    size_t i = 0;
+    size_t budget = program.size() + MAX_EXTRA_LINES;
+    size_t i      = 0;
     while (i < program.size()) {
+        if (budget-- == 0) {
+            return false;
+        }
         const auto& entry = program[i];
         if (entry.kind == ToolpathProgramLine::Kind::PushJobScope) {
             flowDepthAtPush.push_back(_flow.depth());
@@ -254,6 +258,7 @@ void Toolpath::loadProgram(const std::vector<ToolpathProgramLine>& program) {
         runLine(entry.text, i, next);
         i = next;
     }
+    return true;
 }
 
 double Toolpath::translatePosition(double position, bool has, double newValue, bool relative) const {

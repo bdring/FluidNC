@@ -79,13 +79,19 @@ public:
 
     // Convenience for a program with no $.../run= references -- wraps
     // each string as a plain text line and calls loadProgram().
-    void loadFromLines(const std::vector<std::string>& lines);
+    bool loadFromLines(const std::vector<std::string>& lines);
 
     // Runs a (possibly sub-file-expanded) program through the
     // interpreter, calling back via addLine()/addArcCurve() for each
     // motion segment in line order. Matches simple-interpreter.js's
     // loadFromLinesSync().
-    void loadProgram(const std::vector<ToolpathProgramLine>& program);
+    //
+    // Loops can run forever, so interpretation stops after
+    // MAX_EXTRA_LINES lines beyond the program's own length, and the
+    // return value is false.
+    bool loadProgram(const std::vector<ToolpathProgramLine>& program);
+
+    static const size_t MAX_EXTRA_LINES = 100000;
 
     // stripComments() (parentheses, ';' to end of line, all whitespace --
     // matches simple-parser.js's stripComments()) is exposed because

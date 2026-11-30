@@ -155,14 +155,14 @@ void IRAM_ATTR PwmPin::setDuty(uint32_t duty) {
     // This does:
 
 #if CONFIG_IDF_TARGET_ESP32P4
-    // TODO: the direct LEDC register poke below (ch.duty.duty,
-    // ch.conf0.low_speed_update, ...) targets the register layout used by
-    // ESP32/S2/S3/C3. On P4 chn_duty/chn_conf0 are laid out differently
-    // (e.g. "para_up" instead of "low_speed_update"; see soc/esp32p4/.../
-    // ledc_struct.h), and this hasn't been ported yet. Fall back to the
-    // portable (non-ISR-safe) driver call for now.
-    ledc_set_duty(speedmode, ledc_channel_t(c), duty);
-    ledc_update_duty(speedmode, ledc_channel_t(c));
+    // Same sequence on the P4 register layout.  The fade parameters
+    // (gamma RAM) keep the values the initial ledc_set_duty() wrote.
+    auto& ch = LEDC.channel_group[speedmode].channel[c];
+    ch.duty_init.duty  = duty << 4;
+    ch.conf0.sig_out_en = on;
+    while (ch.conf1.duty_start) {}
+    ch.conf1.duty_start = on;
+    ch.conf0.para_up    = 1;
 #else
     auto& ch = LEDC.channel_group[speedmode].channel[c];
 

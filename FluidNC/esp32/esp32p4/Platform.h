@@ -30,6 +30,8 @@
 #define MAX_N_I2SO 1
 #define MAX_N_SPI 1
 #define MAX_N_SDCARD 1
+// The SD card is on the SDMMC peripheral, not SPI, so it needs no CS pin
+#define SDCARD_USES_SDMMC 1
 #define MAX_N_SIMULATOR 0
 
 #define MAX_N_GPIO SOC_GPIO_PIN_COUNT

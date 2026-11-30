@@ -180,7 +180,9 @@ Error LCDChannel::pollLine(char* line) {
     // live without relying on the touch-triggered '?' or the connection
     // watchdog's own manual '?' polling.
     autoReport();
-    if (!line) {
+    // Like Channel::pollLine(), hold further commands until the previous
+    // one is acked, which for $SD/Run or M6 is when that job finishes.
+    if (!line || _pending_ack.load(std::memory_order_acquire)) {
         return Error::NoData;
     }
     xSemaphoreTake(pending_commands_mutex, portMAX_DELAY);
@@ -195,7 +197,17 @@ Error LCDChannel::pollLine(char* line) {
     size_t len = std::min(cmd.size(), size_t(maxLine - 1));
     memcpy(line, cmd.data(), len);
     line[len] = '\0';
+    _pending_ack.store(true, std::memory_order_release);
     return Error::Ok;
+}
+
+void LCDChannel::flushRx() {
+    Channel::flushRx();
+    if (pending_commands_mutex) {
+        xSemaphoreTake(pending_commands_mutex, portMAX_DELAY);
+        std::queue<std::string>().swap(pending_commands);
+        xSemaphoreGive(pending_commands_mutex);
+    }
 }
 
 #endif  // FLUIDNC_LCD_DISPLAY

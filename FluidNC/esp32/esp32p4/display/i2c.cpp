@@ -17,6 +17,15 @@ static const char *TAG = "i2c";  // Define a tag for logging
 // Global handle for the I2C master bus
 // i2c_master_bus_handle_t bus_handle = NULL;
 DEV_I2C_Port handle;
+
+// Device handles by address, so that repeated DEV_I2C_Set_Slave_Addr()
+// calls (e.g. once per backlight step) reuse one handle instead of adding
+// a new device to the bus each time.
+static struct {
+    uint8_t                 addr;
+    i2c_master_dev_handle_t dev;
+} addr_devs[8];
+static size_t n_addr_devs = 0;
 /**
  * @brief Initialize the I2C master interface.
  * 
@@ -39,6 +48,7 @@ DEV_I2C_Port DEV_I2C_Init()
 
     // Create a new I2C master bus with the above configuration
     ESP_ERROR_CHECK(i2c_new_master_bus(&i2c_bus_config, &handle.bus));
+    n_addr_devs = 0;  // Handles from a previous, deleted bus are gone
     
     // Configure the device's I2C parameters
     i2c_device_config_t i2c_dev_conf = {
@@ -64,6 +74,13 @@ DEV_I2C_Port DEV_I2C_Init()
  */
 void DEV_I2C_Set_Slave_Addr(i2c_master_dev_handle_t *dev_handle, uint8_t Addr)
 {
+    for (size_t i = 0; i < n_addr_devs; i++) {
+        if (addr_devs[i].addr == Addr) {
+            *dev_handle = addr_devs[i].dev;
+            return;
+        }
+    }
+
     // Configure the new device address
     i2c_device_config_t i2c_dev_conf = { 
         .device_address = Addr,                        // Set new device address
@@ -73,6 +90,12 @@ void DEV_I2C_Set_Slave_Addr(i2c_master_dev_handle_t *dev_handle, uint8_t Addr)
     // Update the device with the new address
     if (i2c_master_bus_add_device(handle.bus, &i2c_dev_conf, dev_handle) != ESP_OK) {
         ESP_LOGE(TAG, "I2C address modification failed");  // Log error if address modification fails
+        return;
+    }
+    if (n_addr_devs < sizeof(addr_devs) / sizeof(addr_devs[0])) {
+        addr_devs[n_addr_devs].addr = Addr;
+        addr_devs[n_addr_devs].dev  = *dev_handle;
+        n_addr_devs++;
     }
 }
 
