@@ -1,5 +1,6 @@
 #include "Pins/GPIOPinDetail.h"
 #include "WebUI/NetSettings.h"  // networkType(), weak
+#include "Driver/lcd_panel.h"    // lcd_panel_enabled(), weak
 
 // Generic ESP32-P4 capabilities, based on soc_caps.h/adc_channel.h for
 // chip_variant esp32p4_es:
@@ -23,6 +24,8 @@
 //    Arduino core's esp32p4 variant (ETH_RMII_* in pins_arduino.h).
 //  - ESP32-P4-WIFI6: the SDIO link to the ESP32-C6 WiFi co-processor and
 //    its reset line, ESP-Hosted's defaults in the prebuilt Arduino core.
+//  - With $LCD/Enable ON: the 10.1" DSI panel's touch/backlight I2C bus
+//    and the ES8311 audio codec's I2S and amplifier-enable lines.
 // One build serves both boards, so $network/type picks the network set:
 // Ethernet reserves the RMII pins, WiFi the C6 pins.  Builds without
 // networking (no WebUI::networkType) reserve neither.
@@ -43,6 +46,20 @@ namespace Pins {
                 return true;
             default:
                 break;
+        }
+        if (lcd_panel_enabled && lcd_panel_enabled()) {
+            switch (index) {
+                case 7:   // Panel I2C SDA
+                case 8:   // Panel I2C SCL
+                case 9:   // ES8311 I2S DOUT
+                case 10:  // ES8311 I2S WS
+                case 12:  // ES8311 I2S BCLK
+                case 13:  // ES8311 I2S MCLK
+                case 53:  // Audio amplifier enable
+                    return true;
+                default:
+                    break;
+            }
         }
         if (!WebUI::networkType) {
             return false;
