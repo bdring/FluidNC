@@ -7,7 +7,7 @@
 
 struct RequestState {
     FileStream* outFile;
-    bool        aborted;
+    bool        blocked = false;
 };
 
 class WebDAV : public AsyncWebHandler {
@@ -26,17 +26,11 @@ public:
 
     const char* url() const { return _url.c_str(); }
 
-    static void cleanupDeferred();
-
 private:
     std::string   _url;
     const Volume& _volume;
     bool          _isMacOS = false;
     bool          _reject_metadata = false;
-
-    static FileStream* _deferred[8];
-    static portMUX_TYPE _deferredMux;
-    static void         deferFile(FileStream* file);
 
     void handlePropfind(const FluidPath& path, DavResource resource, AsyncWebServerRequest* request);
     void handleGet(const FluidPath& path, DavResource resource, AsyncWebServerRequest* request);
