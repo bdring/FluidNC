@@ -33,6 +33,8 @@ jobs:
         run: python3 tools/build_config_docs.py --fail-on-drift
       - name: config_items.yaml/.json are committed up to date
         run: git diff --exit-code -- FluidNC/docs/config_items.yaml FluidNC/docs/config_items.json
+      - name: Check flash write access
+        run: python3 tools/check_flash_access.py
       - name: Build & smoke-test the validator schema
         run: |
           python - <<'PY'
