@@ -1813,8 +1813,6 @@ namespace WebUI {
     }
 
     void WebUI_Server::poll() {
-        WebDAV::cleanupDeferred();
-
         static uint32_t start_time = millis();
 #if !HOSTED
         pollAsyncWifiScan();
