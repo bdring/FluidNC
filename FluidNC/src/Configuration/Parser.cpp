@@ -24,7 +24,7 @@ namespace Configuration {
         if (len != _token._key.size()) {
             return false;
         }
-        bool result = !strncasecmp(expected, _token._key.cbegin(), len);
+        bool result = !strncasecmp(expected, _token._key.data(), len);
         if (result) {
             _token._state = TokenState::Matched;
         }
@@ -85,7 +85,7 @@ namespace Configuration {
         if (string_util::from_float(token, float_value)) {
             return float_value;
         }
-        parseError("Expected a float value like 123.456");
+        parseError("Expected a float value");
         return NAN;
     }
 
@@ -173,6 +173,16 @@ namespace Configuration {
             parseError("Expected an IP address like 192.168.0.100");
         }
         return ip;
+    }
+
+    step_engine* Parser::stepEngineValue() const {
+        auto token = string_util::trim(_token._value);
+        for (auto const engine : step_engines) {
+            if (string_util::starts_with_ignore_case(token, engine->name)) {
+                return engine;
+            }
+        }
+        return default_step_engine();
     }
 
     // cppcheck-suppress unusedFunction

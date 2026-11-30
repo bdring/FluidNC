@@ -5,18 +5,26 @@
 #include "Pin.h"
 
 // Pins:
+#include "Platform.h"
 #include "Config.h"
 #include "Pins/PinOptionsParser.h"
 #include "Pins/GPIOPinDetail.h"
 #include "Pins/VoidPinDetail.h"
 #include "Pins/I2SOPinDetail.h"
 #include "Pins/ChannelPinDetail.h"
+#ifdef ENABLE_WS_CHANNEL_PINS
+#    include "Pins/WSChannelPinDetail.h"
+#endif
 #include "Pins/ErrorPinDetail.h"
 #include "string_util.h"
 #include "Machine/MachineConfig.h"  // config
 #include <string_view>
 #include <charconv>
-#include "Pins/ExtPinDetail.h"
+#include <limits>
+#if SUPPORT_PIN_EXTENDERS
+#    include "Pins/ExtPinDetail.h"
+#endif
+#include "Pins/SimPinDetail.h"
 
 static constexpr bool verbose_debugging = false;
 
@@ -47,8 +55,21 @@ const char* Pin::parse(std::string_view pin_str, Pins::PinDetail*& pinImplementa
     std::string_view num_str;
     string_util::split_prefix(pin_str, num_str, ':');
 
+    if (string_util::equal_ignore_case(pin_type, "no_pin")) {
+        pinImplementation = &Pins::undefinedPin;
+        return nullptr;
+    }
+
+    if (string_util::equal_ignore_case(pin_type, "void")) {
+        // Note: having multiple void pins has its uses for debugging.
+        pinImplementation = new Pins::VoidPinDetail();
+        return nullptr;
+    }
+
     uint32_t pin_number;
-    string_util::from_decimal(num_str, pin_number);
+    if (!string_util::from_decimal(num_str, pin_number) || pin_number > std::numeric_limits<pinnum_t>::max()) {
+        return "Invalid pin number";
+    }
 
     if (verbose_debugging) {
         log_info("Parsed pin number: " << pin_number << ", options: " << pin_str);
@@ -68,6 +89,12 @@ const char* Pin::parse(std::string_view pin_str, Pins::PinDetail*& pinImplementa
         return nullptr;
     }
 #endif
+#if MAX_N_SIMULATOR
+    if (string_util::equal_ignore_case(pin_type, "sim")) {
+        pinImplementation = new Pins::SimPinDetail(static_cast<pinnum_t>(pin_number), parser);
+        return nullptr;
+    }
+#endif
     if (string_util::starts_with_ignore_case(pin_type, "uart_channel")) {
         auto     num_str = pin_type.substr(strlen("uart_channel"));
         objnum_t channel_num;
@@ -83,17 +110,15 @@ const char* Pin::parse(std::string_view pin_str, Pins::PinDetail*& pinImplementa
         return nullptr;
     }
 
-    if (string_util::equal_ignore_case(pin_type, "no_pin")) {
-        pinImplementation = &Pins::undefinedPin;
+#ifdef ENABLE_WS_CHANNEL_PINS
+    if (string_util::starts_with_ignore_case(pin_type, "ws")) {
+        auto num_str      = pin_type.substr(strlen("ws"));
+        pinImplementation = new Pins::WSChannelPinDetail(pin_number, parser);
         return nullptr;
     }
+#endif
 
-    if (string_util::equal_ignore_case(pin_type, "void")) {
-        // Note: having multiple void pins has its uses for debugging.
-        pinImplementation = new Pins::VoidPinDetail();
-        return nullptr;
-    }
-
+#if SUPPORT_PIN_EXTENDERS
     if (string_util::starts_with_ignore_case(pin_type, "pinext")) {
         if (pin_type.length() == 7 && isdigit(pin_type[6])) {
             auto deviceId     = pin_type[6] - '0';
@@ -103,6 +128,7 @@ const char* Pin::parse(std::string_view pin_str, Pins::PinDetail*& pinImplementa
             return "Incorrect pin extender specification. Expected 'pinext[0-9].[port number]'.";
         }
     }
+#endif
 
     if (pinImplementation == nullptr) {
         log_error("Unknown pin type:" << pin_type);

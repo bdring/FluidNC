@@ -11,6 +11,7 @@
 
 #define WEAK_LINK __attribute__((weak))
 #define WITH_MBEDTLS
+#define HAVE_UPDATE
 
 #define MAX_N_UARTS SOC_UART_NUM
 #define MAX_N_I2C SOC_I2C_NUM
@@ -37,7 +38,11 @@ const int BAUD_RATE = 115200;
 
 #include <esp_idf_version.h>
 
+#include "wdt.h"  // configure_task_watchdog
+
 inline void platform_preinit() {
+    configure_task_watchdog();
+
 #if ESP_IDF_VERSION_MAJOR < 5
     disableCore0WDT();
 #else
@@ -46,7 +51,6 @@ inline void platform_preinit() {
 #endif
 }
 
-#if ESP_IDF_VERSION_MAJOR >= 5
-// Compatibility for older compilers versions.
-#    define memory_order_seq_cst seq_cst
-#endif
+inline bool should_exit() {
+    return false;
+}

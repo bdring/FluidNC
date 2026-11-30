@@ -48,6 +48,7 @@ enum class ModalGroup : uint8_t {
     MM8  = 15,  // [M7,M8,M9] Coolant control
     MM9  = 16,  // [M56] Override control
     MM10 = 17,  // [M100-M199] User Defined
+    MM11 = 18,  // [M70,M71,M72,M73] Save/restore modal state
 };
 
 // Command actions for within execution-type modal groups (motion, stopping, non-modal). Used
@@ -155,6 +156,16 @@ struct CoolantState {
 
 // Modal Group M8: Coolant control
 // Modal Group M9: Override control
+
+// M70-M73: Save/restore modal state.  Not a modal setting; these are
+// actions, so they are tracked per-block rather than in gc_modal_t.
+enum class ModalStateOp : uint8_t {
+    None        = 0,
+    Save        = 70,  // M70
+    Invalidate  = 71,  // M71
+    Restore     = 72,  // M72
+    AutoRestore = 73,  // M73
+};
 
 // Modal Group M5: User I/O control
 enum class IoControl : gcodenum_t {
@@ -316,6 +327,17 @@ struct parser_state_t {
 
 extern parser_state_t gc_state;
 
+// Modal state saved by M70 or M73 and restored by M72 (or automatically, for
+// M73, when the job that saved it ends).  Motion mode is deliberately not
+// restored, per LinuxCNC.  Lengths are in mm, as in gc_state.
+struct ModalSnapshot {
+    gc_modal_t modal;
+    float      feed_rate;
+    float      spindle_speed;
+    float      tool_length_offset[MAX_N_AXIS];
+    bool       autorestore;  // Saved by M73
+};
+
 struct parser_block_t {
     NonModal     non_modal_command;
     gc_modal_t   modal;
@@ -333,8 +355,21 @@ enum class AxisCommand : uint8_t {
 // Initialize the parser
 void gc_init();
 
-// Execute one block of rs275/ngc/g-code
-Error gc_execute_line(const char* line);
+class Channel;  // Channel.h includes this header, so it cannot be included here.
+
+// Execute one block of rs275/ngc/g-code. `channel` is the channel whose
+// command line this is, threaded down to M6/M61 tool-change handling so a
+// macro/ATC that runs asynchronously can defer that line's ack to the
+// macro's completion (see Macro::run()'s defer_ack argument, FluidNC issue
+// #1862) instead of gc_execute_line() returning immediately after only
+// starting it.
+Error gc_execute_line(const char* line, Channel& channel);
+
+// Raw text of the g-code line currently (or most recently) being executed,
+// as received before whitespace/comment stripping.  Used for diagnostics
+// such as soft limit alarm reports.  Points into the caller's line buffer,
+// which is valid for the duration of the synchronous gc_execute_line() call.
+extern const char* gc_last_line;
 
 // Set g-code parser position. Input in steps.
 void gc_sync_position();

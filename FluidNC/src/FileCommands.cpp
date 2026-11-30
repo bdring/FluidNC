@@ -12,6 +12,7 @@
 #include "string_util.h"  // split_prefix()
 
 #include "HashFS.h"
+#include "Driver/watchdog.h"  // feed_watchdog()
 
 #include <charconv>
 
@@ -50,10 +51,13 @@ static Error openFile(const Volume& fs, const char* parameter, Channel& out, Inp
 
     try {
         theFile = new InputFile(fs, path.c_str());
+    } catch (const ErrorException& ex) {
+        log_error_to(out, ex.what());
+        return ex.error();
     } catch (std::filesystem::filesystem_error const& ex) {
         log_error_to(out, ex.what());
         return Error::FsFailedOpenFile;
-    } catch (Error err) { return err; }
+    }
     return Error::Ok;
 }
 
@@ -69,6 +73,7 @@ static Error showFile(const Volume& fs, const char* parameter, AuthenticationLev
     char  fileLine[255];
     Error res;
     while ((res = theFile->readLine(fileLine, 255)) == Error::Ok) {
+        feed_watchdog();  // A large file takes longer than the watchdog timeout
         // We cannot use the 2-argument form of log_stream() here because
         // fileLine can be overwritten by readLine before the output
         // task has a chance to forward the line to the output channel.
@@ -84,7 +89,7 @@ static Error showFile(const Volume& fs, const char* parameter, AuthenticationLev
 }
 
 static Error showSDFile(const char* parameter, AuthenticationLevel auth_level, Channel& out) {  // ESP221
-    return showFile(SD, parameter, auth_level, out);
+    return showFile(SDVolume, parameter, auth_level, out);
 }
 static Error showLocalFile(const char* parameter, AuthenticationLevel auth_level, Channel& out) {
     return showFile(LocalFS, parameter, auth_level, out);
@@ -143,12 +148,13 @@ static Error fileShowSome(const char* parameter, AuthenticationLevel auth_level,
     InputFile*  theFile;
     Error       err;
     std::string fn(args);
-    if ((err = openFile(SD, fn.c_str(), out, theFile)) != Error::Ok) {
+    if ((err = openFile(SDVolume, fn.c_str(), out, theFile)) != Error::Ok) {
         error = "Cannot open file";
     } else {
         char  fileLine[255];
         Error res = Error::Ok;
         for (uint32_t linenum = 0; linenum < lastline && (res = theFile->readLine(fileLine, 255)) == Error::Ok; ++linenum) {
+            feed_watchdog();  // Skipping to a late firstline reads the file from the start
             if (linenum >= firstline) {
                 j.string(fileLine);
             }
@@ -229,6 +235,7 @@ static Error fileSendJson(const char* parameter, AuthenticationLevel auth_level,
         int  len;
 
         while ((len = theFile->read(fileLine, 100)) > 0) {
+            feed_watchdog();
             fileLine[len] = '\0';
             // std::string s(fileLine);
             //                replace_string_in_place(s, "\n", "");
@@ -258,13 +265,20 @@ static Error runFile(const Volume& fs, const char* parameter, AuthenticationLeve
         Job::restore();
         return err;
     }
-    Job::nest(theFile, &out);
+    // `out` is the right channel for leader/diagnostic routing (passed as
+    // out_channel below), but NOT necessarily the channel actually waiting
+    // on this command's reply: when $SD/Run is itself a job's own line (an
+    // SD file that contains "$SD/Run=..."), `out` is that outer job's
+    // leader, not the inner job source whose processing ref this dispatch
+    // holds. Job::dispatch_channel is that one -- see its declaration and
+    // FluidNC issue #1862.
+    Job::nest(theFile, &out, Job::dispatch_channel);
 
-    return Error::Ok;
+    return Error::Deferred;
 }
 
 static Error runSDFile(const char* parameter, AuthenticationLevel auth_level, Channel& out) {  // ESP220
-    return runFile(SD, parameter, auth_level, out);
+    return runFile(SDVolume, parameter, auth_level, out);
 }
 
 // Used by js/controls.js
@@ -283,6 +297,9 @@ static Error deleteObject(const Volume& fs, const char* name, Channel& out) {
     try {
         FluidPath fpath { name, fs };
         if (stdfs::is_directory(fpath)) {
+            // remove_all() walks the whole tree internally with no place to
+            // feed the watchdog, and a big directory takes a long time.
+            WatchdogSuspend wdt_off;
             stdfs::remove_all(fpath);
         } else {
             stdfs::remove(fpath);
@@ -297,7 +314,7 @@ static Error deleteObject(const Volume& fs, const char* name, Channel& out) {
 }
 
 static Error deleteSDObject(const char* parameter, AuthenticationLevel auth_level, Channel& out) {  // ESP215
-    return deleteObject(SD, parameter, out);
+    return deleteObject(SDVolume, parameter, out);
 }
 
 static Error deleteLocalFile(const char* parameter, AuthenticationLevel auth_level, Channel& out) {
@@ -310,6 +327,13 @@ static Error listFilesystem(const Volume& fs, const char* value, AuthenticationL
         auto      iter  = stdfs::recursive_directory_iterator { fpath };
         auto      space = stdfs::space(fpath);
         for (auto const& dir_entry : iter) {
+            // This walks the whole tree, and a card that has been in a Mac or a
+            // Windows box carries an index directory - .Spotlight-V100,
+            // System Volume Information - holding thousands of entries.  The
+            // walk then runs for long enough to trip the task watchdog and
+            // reboot the board, which is not an obvious consequence of asking
+            // for a file listing.
+            feed_watchdog();
             if (dir_entry.is_directory()) {
                 log_stream(out, "[DIR:" << std::string(iter.depth(), ' ') << dir_entry.path().filename().string());
             } else {
@@ -333,7 +357,7 @@ static Error listFilesystem(const Volume& fs, const char* value, AuthenticationL
 }
 
 static Error listSDFiles(const char* parameter, AuthenticationLevel auth_level, Channel& out) {  // ESP210
-    return listFilesystem(SD, parameter, auth_level, out);
+    return listFilesystem(SDVolume, parameter, auth_level, out);
 }
 
 static Error listLocalFiles(const char* parameter, AuthenticationLevel auth_level, Channel& out) {  // No ESP command
@@ -351,6 +375,7 @@ static Error listFilesystemJSON(const Volume& fs, const char* value, Authenticat
 
         j.begin_array("files");
         for (auto const& dir_entry : iter) {
+            feed_watchdog();  // See listFilesystem() - index directories can be huge
             j.begin_object();
             j.member("name", dir_entry.path().filename().string());
             j.member("size", dir_entry.is_directory() ? -1 : dir_entry.file_size());
@@ -378,7 +403,7 @@ static Error listFilesystemJSON(const Volume& fs, const char* value, Authenticat
 }
 
 static Error listSDFilesJSON(const char* parameter, AuthenticationLevel auth_level, Channel& out) {  // ESP210
-    return listFilesystemJSON(SD, parameter, auth_level, out);
+    return listFilesystemJSON(SDVolume, parameter, auth_level, out);
 }
 
 static Error listLocalFilesJSON(const char* parameter, AuthenticationLevel auth_level, Channel& out) {  // No ESP command
@@ -393,7 +418,7 @@ static Error listGCodeFiles(const char* parameter, AuthenticationLevel auth_leve
 
     std::error_code ec;
 
-    FluidPath fpath { parameter, SD, ec };
+    FluidPath fpath { parameter, SDVolume, ec };
     if (ec) {
         error = "No volume";
     }
@@ -408,6 +433,7 @@ static Error listGCodeFiles(const char* parameter, AuthenticationLevel auth_leve
             error = "Bad path";
         } else {
             for (auto const& dir_entry : iter) {
+                feed_watchdog();  // See listFilesystem() - index directories can be huge
                 auto fn     = dir_entry.path().filename();
                 auto is_dir = dir_entry.is_directory();
                 if (out.is_visible(fn.stem().string(), fn.extension().string(), is_dir)) {
@@ -469,30 +495,64 @@ static Error renameObject(const Volume& fs, const char* parameter, Authenticatio
     return Error::Ok;
 }
 static Error renameSDObject(const char* parameter, AuthenticationLevel auth_level, Channel& out) {
-    return renameObject(SD, parameter, auth_level, out);
+    return renameObject(SDVolume, parameter, auth_level, out);
 }
 static Error renameLocalObject(const char* parameter, AuthenticationLevel auth_level, Channel& out) {
     return renameObject(LocalFS, parameter, auth_level, out);
 }
 
+// Creates the directory and any missing parents.  An existing directory
+// is not an error, so clients can call this unconditionally before
+// uploading into a path.
+static Error makeDirectory(const Volume& fs, const char* parameter, Channel& out) {
+    if (!parameter || *parameter == '\0') {
+        return Error::InvalidValue;
+    }
+    try {
+        FluidPath       fpath { parameter, fs };
+        std::error_code ec;
+        stdfs::create_directories(fpath, ec);
+        if (ec || !stdfs::is_directory(fpath)) {
+            log_error_to(out, "Cannot create directory " << fpath.string());
+            return Error::FsFailedCreateFile;
+        }
+    } catch (std::filesystem::filesystem_error const& ex) {
+        log_error_to(out, ex.what());
+        return Error::FsFailedCreateFile;
+    }
+    return Error::Ok;
+}
+static Error makeSDDirectory(const char* parameter, AuthenticationLevel auth_level, Channel& out) {
+    return makeDirectory(SDVolume, parameter, out);
+}
+static Error makeLocalDirectory(const char* parameter, AuthenticationLevel auth_level, Channel& out) {
+    return makeDirectory(LocalFS, parameter, out);
+}
+
 static Error copyFile(const Volume& ifs, const char* ipath, const Volume& ofs, const char* opath, Channel& out) {  // No ESP command
     std::filesystem::path filepath;
+    bool                  readFailed = false;
     try {
         FileStream outFile { opath, "w", ofs };
         FileStream inFile { ipath, "r", ifs };
         uint8_t    buf[512];
-        size_t     len;
+        int        len;  // read() returns -1 on an error, which must not become a huge size_t
         while ((len = inFile.read(buf, 512)) > 0) {
+            feed_watchdog();
             outFile.write(buf, len);
         }
         filepath = outFile.fpath();
-    } catch (const Error err) {
+        if (len < 0) {
+            log_error_to(out, "Cannot read file " << ipath);
+            readFailed = true;
+        }
+    } catch (const ErrorException& err) {
         log_error_to(out, "Cannot create file " << opath);
-        return Error::FsFailedCreateFile;
+        return err.error();
     }
     // Rehash after outFile goes out of scope
     HashFS::rehash_file(filepath);
-    return Error::Ok;
+    return readFailed ? Error::FsFailedRead : Error::Ok;
 }
 static Error copyDir(const Volume& ifs, const std::string_view iDir, const Volume& ofs, const std::string_view oDir, Channel& out) {  // No ESP command
     std::error_code ec;
@@ -500,7 +560,7 @@ static Error copyDir(const Volume& ifs, const std::string_view iDir, const Volum
     {  // Block to manage scope of outDir
         FluidPath outDir { oDir, ofs, ec };
         if (ec) {
-            log_error_to(out, "Cannot mount " << SD.name);
+            log_error_to(out, "Cannot mount " << SDVolume.name);
             return Error::FsFailedMount;
         }
 
@@ -526,6 +586,7 @@ static Error copyDir(const Volume& ifs, const std::string_view iDir, const Volum
     }
     Error err = Error::Ok;
     for (auto const& dir_entry : iter) {
+        feed_watchdog();
         if (dir_entry.is_directory()) {
             log_error_to(out, "Not handling localfs subdirectories");
         } else {
@@ -551,17 +612,17 @@ static Error copyDir(const Volume& ifs, const std::string_view iDir, const Volum
     return err;
 }
 static Error showLocalFSHashes(const char* parameter, AuthenticationLevel auth_level, Channel& out) {
-    for (const auto& [name, hash] : HashFS::localFsHashes) {
+    for (const auto& [name, hash] : HashFS::hashes()) {
         log_info_to(out, name << ": " << hash);
     }
     return Error::Ok;
 }
 
 static Error backupLocalFS(const char* parameter, AuthenticationLevel auth_level, Channel& out) {  // No ESP command
-    return copyDir(LocalFS, "/", SD, "/localfs_copy", out);
+    return copyDir(LocalFS, "/", SDVolume, "/localfs_copy", out);
 }
 static Error restoreLocalFS(const char* parameter, AuthenticationLevel auth_level, Channel& out) {  // No ESP command
-    return copyDir(SD, "/localfs_copy", LocalFS, "/", out);
+    return copyDir(SDVolume, "/localfs_copy", LocalFS, "/", out);
 }
 static Error migrateLocalFS(const char* parameter, AuthenticationLevel auth_level, Channel& out) {  // No ESP command
     const char* newfs = parameter && *parameter ? parameter : "littlefs";
@@ -570,7 +631,7 @@ static Error migrateLocalFS(const char* parameter, AuthenticationLevel auth_leve
         return Error::InvalidValue;
     }
     log_info("Backing up local filesystem contents to SD");
-    Error err = copyDir(LocalFS, "/", SD, "/localfs_copy", out);
+    Error err = copyDir(LocalFS, "/", SDVolume, "/localfs_copy", out);
     if (err != Error::Ok) {
         return err;
     }
@@ -579,13 +640,13 @@ static Error migrateLocalFS(const char* parameter, AuthenticationLevel auth_leve
         return Error::FsFailedFormat;
     }
     log_info("Restoring local filesystem contents");
-    return copyDir(SD, "/localfs_copy", LocalFS, "/", out);
+    return copyDir(SDVolume, "/localfs_copy", LocalFS, "/", out);
 }
 
 // Used by js/files.js
 static Error showSDStatus(const char* parameter, AuthenticationLevel auth_level, Channel& out) {  // ESP200
     try {
-        FluidPath path { "/", SD };
+        FluidPath path { "/", SDVolume };
     } catch (std::filesystem::filesystem_error const& ex) {
         log_error_to(out, ex.what());
         log_string(out, "No SD card detected");
@@ -601,7 +662,13 @@ static Error xmodem_receive(const char* value, AuthenticationLevel auth_level, C
     }
     FileStream* outfile;
     try {
-        outfile = new FileStream(value, "w");
+        // Create missing parent directories so a client can upload
+        // straight into e.g. /localfs/ui/<name>/ without a separate
+        // mkdir.  A failure here shows up as the open failing below.
+        FluidPath       fpath { value, LocalFS };
+        std::error_code ec;
+        stdfs::create_directories(fpath.parent_path(), ec);
+        outfile = new FileStream(fpath, "w");
     } catch (...) {
         out.write(0x18);  // Cancel xmodem transfer with CAN
         log_info("Cannot open " << value);
@@ -615,12 +682,23 @@ static Error xmodem_receive(const char* value, AuthenticationLevel auth_level, C
     pollingPaused = false;
     if (len >= 0) {
         log_info("Received " << len << " bytes to file " << outfile->path());
+    } else if (len == -6) {
+        log_info("Reception failed: not enough free space on the target filesystem");
     } else {
         log_info("Reception failed or was canceled");
     }
     std::filesystem::path fname = outfile->fpath();
     delete outfile;
-    HashFS::rehash_file(fname);
+    if (len < 0) {
+        // Don't leave a truncated, incomplete file behind - especially
+        // important for the not-enough-space case, where leaving the
+        // partial file around would eat into the free space a retry needs.
+        std::error_code ec;
+        stdfs::remove(fname, ec);
+        HashFS::delete_file(fname);
+    } else {
+        HashFS::rehash_file(fname);
+    }
 
     return len < 0 ? Error::UploadFailed : Error::Ok;
 }
@@ -665,6 +743,7 @@ void make_file_commands() {
     new WebCommand("path", WEBCMD, WU, NULL, "LocalFS/ListJSON", listLocalFilesJSON, allowConfigStates);
     new WebCommand("path", WEBCMD, WU, NULL, "LocalFS/Delete", deleteLocalFile, allowConfigStates);
     new WebCommand("path", WEBCMD, WU, NULL, "LocalFS/Rename", renameLocalObject, allowConfigStates);
+    new WebCommand("path", WEBCMD, WU, NULL, "LocalFS/Mkdir", makeLocalDirectory, allowConfigStates);
     new WebCommand("path", WEBCMD, WU, NULL, "LocalFS/Backup", backupLocalFS);
     new WebCommand("path", WEBCMD, WU, NULL, "LocalFS/Restore", restoreLocalFS);
     new WebCommand("path", WEBCMD, WU, NULL, "LocalFS/Migrate", migrateLocalFS);
@@ -677,6 +756,7 @@ void make_file_commands() {
     new WebCommand("path", WEBCMD, WU, "ESP220", "SD/Run", runSDFile, nullptr);
     new WebCommand("file_or_directory_path", WEBCMD, WU, "ESP215", "SD/Delete", deleteSDObject);
     new WebCommand("path", WEBCMD, WU, NULL, "SD/Rename", renameSDObject);
+    new WebCommand("path", WEBCMD, WU, NULL, "SD/Mkdir", makeSDDirectory);
     new WebCommand(NULL, WEBCMD, WU, "ESP210", "SD/List", listSDFiles);
     new WebCommand("path", WEBCMD, WU, NULL, "SD/ListJSON", listSDFilesJSON);
     new WebCommand(NULL, WEBCMD, WU, "ESP200", "SD/Status", showSDStatus);

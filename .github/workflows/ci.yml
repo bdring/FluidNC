@@ -1,9 +1,57 @@
 name: FluidNC Continuous Integration
 on:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
   workflow_dispatch:
 jobs:
+  config-docs:
+    # Skipped while the PR is a draft, so pushing tweaks doesn't burn CI on
+    # every commit; mark the PR "Ready for review" (or reopen it) when you're
+    # actually considering merging to get a run. workflow_dispatch always
+    # runs regardless of draft status.
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
+    # Regenerates config_items.yaml from source (see ItemDocs.md) and fails
+    # if that turns up a @default-vs-initializer drift warning -- a real
+    # mismatch that needs fixing, or an explicit @ignore_drift <reason> if
+    # it's expected and can't be resolved mechanically (see
+    # DRIFT_WARNING_SUFFIX/--fail-on-drift in tools/gen_config_docs.py and
+    # tools/build_config_docs.py). Doesn't need PlatformIO at all -- both
+    # scripts are pure-stdlib Python, so this job is deliberately its own
+    # fast, independent check rather than a step tacked onto the firmware
+    # build below. (PyYAML is its one dependency: the generator writes
+    # config_items.json by loading the config_items.yaml it just wrote.)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+      - name: Install PyYAML and jsonschema
+        run: python -m pip install --quiet pyyaml jsonschema
+      - name: Regenerate config_items.yaml/.json, fail on drift warnings
+        run: python3 tools/build_config_docs.py --fail-on-drift
+      - name: config_items.yaml/.json are committed up to date
+        run: git diff --exit-code -- FluidNC/docs/config_items.yaml FluidNC/docs/config_items.json
+      - name: Build & smoke-test the validator schema
+        run: |
+          python - <<'PY'
+          import glob, sys
+          sys.path.insert(0, "tools")
+          import yaml
+          from jsonschema import Draft202012Validator
+          from config_schema_adapter import build_schema
+          schema = build_schema(yaml.safe_load(open("FluidNC/docs/config_items.yaml")))
+          Draft202012Validator.check_schema(schema)
+          v = Draft202012Validator(schema)
+          for f in sorted(glob.glob("example_configs/*.yaml")):
+              doc = yaml.safe_load(open(f))
+              list(v.iter_errors(doc))  # must not raise
+          print("schema OK; validated", len(glob.glob("example_configs/*.yaml")), "example configs")
+          PY
+
   build:
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     strategy:
       matrix:
         os:
@@ -21,18 +69,21 @@ jobs:
           - "_s3"
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v3
+      - uses: actions/checkout@v7
       - name: Set up Python
-        uses: actions/setup-python@v4
+        uses: actions/setup-python@v7
         with:
-          python-version: "3.9"
+          # pioarduino's esp_install tool (used by the wifi_s3/*_s3 envs)
+          # requires Python 3.10-3.14; 3.9 fails with
+          # "ERROR: Python version must be 3.10, 3.11, 3.12, 3.13, 3.14."
+          python-version: "3.11"
           cache: "pip"
       - name: Install PlatformIO
         run: |
           python -m pip install --upgrade pip
           pip install -r requirements.txt
       - name: Cache PlatformIO
-        uses: actions/cache@v3
+        uses: actions/cache@v6
         with:
           path: ~/.platformio
           key: platformio-${{ runner.os }}
@@ -48,7 +99,7 @@ jobs:
             --verbose
       - if: matrix.os == 'ubuntu-latest'
         name: Upload ${{ matrix.pio_env }}${{ matrix.pio_env_variant }} firmware.bin
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: ${{ matrix.pio_env }}${{ matrix.pio_env_variant }}_firmware
           path: |
@@ -56,6 +107,7 @@ jobs:
             .pio/build/${{ matrix.pio_env }}${{ matrix.pio_env_variant }}/partitions.bin
 
   tests:
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     strategy:
       matrix:
         include:
@@ -67,7 +119,7 @@ jobs:
             pio_env: tests
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v3
+      - uses: actions/checkout@v7
       # Windows has issues running gtest code with the included gcc, so install
       # MSYS2 and use that instead (remember to add it to the path)
       - if: matrix.os == 'windows-latest'
@@ -78,16 +130,16 @@ jobs:
           location: D:\
           install: mingw-w64-ucrt-x86_64-gcc
       - name: Set up Python
-        uses: actions/setup-python@v4
+        uses: actions/setup-python@v7
         with:
-          python-version: "3.9"
+          python-version: "3.11"
           cache: "pip"
       - name: Install PlatformIO
         run: |
           python -m pip install --upgrade pip
           pip install -r requirements.txt
       - name: Cache PlatformIO
-        uses: actions/cache@v3
+        uses: actions/cache@v6
         with:
           path: ~/.platformio
           key: platformio-${{ runner.os }}

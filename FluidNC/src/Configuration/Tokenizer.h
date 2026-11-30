@@ -15,6 +15,7 @@ namespace Configuration {
 
         bool isWhiteSpace(char c);
         bool isIdentifierChar(char c);
+        std::string_view::size_type findCommentStart(std::string_view line);
         bool nextLine();
         void parseKey();
         void parseValue();
@@ -22,6 +23,7 @@ namespace Configuration {
     public:
         uint32_t         _linenum;
         std::string_view _line;
+        std::string_view _rawline;  // current line as read, before indentation/comment stripping
 
         // Results:
         struct TokenData {

@@ -25,6 +25,8 @@
 
 #    include "ToolChangers/atc.h"
 
+#    include <Arduino.h>
+
 extern void make_user_commands();
 
 void setup() {
@@ -64,6 +66,13 @@ void setup() {
         log_info("Board " << config->_board);
 
         // The initialization order reflects dependencies between the subsystems
+        // UARTs used as channels get a TX ring buffer (see UartChannel::TX_BUFFER_SIZE).
+        for (size_t i = 1; i < MAX_N_UARTS; i++) {
+            auto channel = config->_uart_channels[i];
+            if (channel && channel->uart_num() < MAX_N_UARTS && config->_uarts[channel->uart_num()]) {
+                config->_uarts[channel->uart_num()]->setTxBufferSize(UartChannel::TX_BUFFER_SIZE);
+            }
+        }
         for (size_t i = 1; i < MAX_N_UARTS; i++) {
             if (config->_uarts[i]) {
                 config->_uarts[i]->begin();
@@ -100,15 +109,19 @@ void setup() {
         }
 #    endif
 
+#    if SUPPORT_PIN_EXTENDERS
         // We have to initialize the extenders first, before pins are used
         if (config->_extenders) {
             config->_extenders->init();
         }
+#    endif
 
+#    if SUPPORT_LISTENERS
         auto listeners = Listeners::SysListenerFactory::objects();
         for (auto l : listeners) {
             l->init();
         }
+#    endif
 
         Stepping::init();  // Configure stepper interrupt timers
 
@@ -127,10 +140,13 @@ void setup() {
         limits_init();
 
         // Initialize system state.
-        for (auto const& module : Modules()) {
+        // Configurable modules (OLED, status outputs) go first so the OLED is
+        // already an output channel when the network modules start WiFi/BT and
+        // log the SSID, AP and BT messages it displays.
+        for (auto const& module : ConfigurableModules()) {
             module->init();
         }
-        for (auto const& module : ConfigurableModules()) {
+        for (auto const& module : Modules()) {
             module->init();
         }
 
@@ -155,7 +171,7 @@ void setup() {
 
     } catch (std::exception& ex) {
         // Log exception:
-        log_config_error("Critical error in main_init: " << ex.what());
+        log_config_error("Critical error in setup(): " << ex.what());
     }
 
     poll_gpios();  // Initial poll to send events for initial pin states
@@ -170,7 +186,7 @@ void loop() {
     static size_t tries = 0;
     try {
         // Start the main loop. Processes program inputs and executes them.
-        // This can exit on a system abort condition, in which case run_once()
+        // This can exit on a system abort condition, in which case loop()
         // is re-executed by an enclosing loop.  It can also exit via a
         // throw that is caught and handled below.
         protocol_main_loop();
@@ -182,11 +198,11 @@ void loop() {
         // that precedes the input loop has few configuration
         // dependencies.  The safest approach would be to set
         // a "reconfiguration" flag and redo the configuration
-        // step, but that would require combining main_init()
-        // and run_once into a single control flow, and it would
+        // step, but that would require combining setup()
+        // and loop() into a single control flow, and it would
         // require careful teardown of the existing configuration
         // to avoid memory leaks. It is probably worth doing eventually.
-        log_config_error("Critical error in run_once: " << ex.what());
+        log_config_error("Critical error in loop(): " << ex.what());
     }
     // sys.abort is a user-initiated exit via ^x so we don't limit the number of occurrences
     if (!sys.abort() && ++tries > 1) {
@@ -194,7 +210,6 @@ void loop() {
         while (1) {}
     }
 }
+#endif
 
 void WEAK_LINK machine_init() {}
-
-#endif

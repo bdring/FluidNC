@@ -47,32 +47,43 @@
 #include "Main.h"        // display()
 #include "StartupLog.h"  // startupLog
 
+#include "Driver/Console.h"
 #include "Driver/fluidnc_gpio.h"
 
 #include <atomic>
 #include <cstring>
 #include <vector>
 #include <algorithm>
+#include <string_view>
 #include <freertos/task.h>  // portMUX_TYPE, TaskHandle_T
 
-std::mutex AllChannels::_mutex_general;
-std::mutex AllChannels::_mutex_pollLine;
+SemaphoreHandle_t AllChannels::_mutex_general = xSemaphoreCreateMutex();
+SemaphoreHandle_t AllChannels::_mutex_pollLine = xSemaphoreCreateMutex();
 
-void heapCheckTask(void* pvParameters) {
-    static uint32_t heapSize = 0;
-    while (true) {
-        std::atomic_thread_fence(std::memory_order_seq_cst);  // read fence for settings and whatnot
-        uint32_t newHeapSize = xPortGetFreeHeapSize();
-        if (newHeapSize != heapSize) {
-            heapSize = newHeapSize;
-            log_info("heap " << heapSize);
+std::vector<Channel*> AllChannels::snapshot_channels() {
+    std::vector<Channel*> channels;
+
+    xSemaphoreTake(_mutex_general, portMAX_DELAY);
+    channels.reserve(_channelq.size());
+    for (auto channel : _channelq) {
+        if (channel->try_acquire_processing_ref()) {
+            channels.push_back(channel);
         }
-        vTaskDelay(3000 / portTICK_PERIOD_MS);  // Yield to other tasks
+    }
+    xSemaphoreGive(_mutex_general);
 
-#ifdef DEBUG_TASK_STACK
-        static UBaseType_t uxHighWaterMark = 0;
-        reportTaskStackSize(uxHighWaterMark);
-#endif
+    return channels;
+}
+
+void AllChannels::reap_channels() {
+    for (auto it = _zombies.begin(); it != _zombies.end();) {
+        auto channel = *it;
+        if (channel->pending_log_refs() || channel->pending_processing_refs()) {
+            ++it;
+            continue;
+        }
+        delete channel;
+        it = _zombies.erase(it);
     }
 }
 
@@ -81,132 +92,197 @@ void AllChannels::init() {
 }
 
 void AllChannels::ready() {
-    for (auto channel : _channelq) {
+    auto channels = snapshot_channels();
+    for (auto channel : channels) {
         channel->ready();
+        channel->release_processing_ref();
     }
 }
 
-void AllChannels::kill(Channel* channel) {
-    xQueueSend(_killQueue, &channel, 0);
+bool AllChannels::queue_op(ChannelOp::Kind kind, Channel* channel) {
+    ChannelOp op { kind, channel };
+    return _opQueue && xQueueSend(_opQueue, &op, pdMS_TO_TICKS(10)) == pdTRUE;
+}
+
+bool AllChannels::kill(Channel* channel) {
+    return queue_op(ChannelOp::Kind::Kill, channel);
+}
+
+bool AllChannels::register_later(Channel* channel) {
+    return queue_op(ChannelOp::Kind::Add, channel);
 }
 
 void AllChannels::registration(Channel* channel) {
-    _mutex_general.lock();
-    _mutex_pollLine.lock();
-    _channelq.push_back(channel);
-    _mutex_pollLine.unlock();
-    _mutex_general.unlock();
+    xSemaphoreTake(_mutex_general, portMAX_DELAY);
+    xSemaphoreTake(_mutex_pollLine, portMAX_DELAY);
+    try {
+        _channelq.push_back(channel);
+    } catch (...) {
+        // Out of memory: release the locks so polling continues, and let the caller decide.
+        xSemaphoreGive(_mutex_pollLine);
+        xSemaphoreGive(_mutex_general);
+        throw;
+    }
+    xSemaphoreGive(_mutex_pollLine);
+    xSemaphoreGive(_mutex_general);
 }
 void AllChannels::deregistration(Channel* channel) {
-    _mutex_general.lock();
-    _mutex_pollLine.lock();
+    xSemaphoreTake(_mutex_general, portMAX_DELAY);
+    xSemaphoreTake(_mutex_pollLine, portMAX_DELAY);
     if (channel == _lastChannel) {
         _lastChannel = nullptr;
     }
     _channelq.erase(std::remove(_channelq.begin(), _channelq.end(), channel), _channelq.end());
-    _mutex_pollLine.unlock();
-    _mutex_general.unlock();
+    xSemaphoreGive(_mutex_pollLine);
+    xSemaphoreGive(_mutex_general);
 }
 
 void AllChannels::listChannels(Channel& out) {
-    _mutex_general.lock();
-    std::string retval;
-    for (auto channel : _channelq) {
+    auto channels = snapshot_channels();
+    for (auto channel : channels) {
         log_stream(out, channel->name());
+        channel->release_processing_ref();
     }
-    _mutex_general.unlock();
 }
 
 void AllChannels::flushRx() {
-    _mutex_general.lock();
-    for (auto channel : _channelq) {
+    auto channels = snapshot_channels();
+    for (auto channel : channels) {
         channel->flushRx();
+        channel->release_processing_ref();
     }
-    _mutex_general.unlock();
 }
 
 size_t AllChannels::write(uint8_t data) {
-    _mutex_general.lock();
-    for (auto channel : _channelq) {
+    auto channels = snapshot_channels();
+    for (auto channel : channels) {
         channel->write(data);
+        channel->release_processing_ref();
     }
-    _mutex_general.unlock();
     return 1;
 }
-void AllChannels::notifyOvr(void) {
-    _mutex_general.lock();
-    for (auto channel : _channelq) {
-        channel->notifyOvr();
+void AllChannels::notifyState(void) {
+    auto channels = snapshot_channels();
+    for (auto channel : channels) {
+        channel->notifyState();
+        channel->release_processing_ref();
     }
-    _mutex_general.unlock();
+}
+
+void AllChannels::notifyOvr(void) {
+    auto channels = snapshot_channels();
+    for (auto channel : channels) {
+        channel->notifyOvr();
+        channel->release_processing_ref();
+    }
 }
 
 void AllChannels::notifyWco(void) {
-    _mutex_general.lock();
-    for (auto channel : _channelq) {
+    auto channels = snapshot_channels();
+    for (auto channel : channels) {
         channel->notifyWco();
+        channel->release_processing_ref();
     }
-    _mutex_general.unlock();
 }
 void AllChannels::notifyNgc(CoordIndex coord) {
-    _mutex_general.lock();
-    for (auto channel : _channelq) {
+    auto channels = snapshot_channels();
+    for (auto channel : channels) {
         channel->notifyNgc(coord);
+        channel->release_processing_ref();
     }
-    _mutex_general.unlock();
 }
 
 size_t AllChannels::write(const uint8_t* buffer, size_t length) {
-    _mutex_general.lock();
-    for (auto channel : _channelq) {
+    auto channels = snapshot_channels();
+    for (auto channel : channels) {
         channel->write(buffer, length);
+        channel->release_processing_ref();
     }
-    _mutex_general.unlock();
     return length;
 }
 void AllChannels::print_msg(MsgLevel level, const char* msg) {
-    _mutex_general.lock();
-    for (auto channel : _channelq) {
+    auto channels = snapshot_channels();
+    for (auto channel : channels) {
         channel->print_msg(level, msg);
+        channel->release_processing_ref();
     }
-    _mutex_general.unlock();
 }
 
 Channel* AllChannels::find(const std::string_view name) {
-    _mutex_general.lock();
+    xSemaphoreTake(_mutex_general, portMAX_DELAY);
     for (auto channel : _channelq) {
         if (channel->name() == name) {
-            _mutex_general.unlock();
+            xSemaphoreGive(_mutex_general);
             return channel;
         }
     }
-    _mutex_general.unlock();
+    xSemaphoreGive(_mutex_general);
     return nullptr;
 }
 Channel* AllChannels::poll(char* line) {
-    Channel* deadChannel;
-    while (xQueueReceive(_killQueue, &deadChannel, 0)) {
-        deregistration(deadChannel);
-        delete deadChannel;
+    reap_channels();
+
+    // Apply queued registrations and deletions in the order they were queued,
+    // so an add is always applied before a later kill of the same channel.
+    // An add that fails for lack of memory is kept and retried first on the
+    // next pass; nothing after it is applied until it succeeds.
+    ChannelOp op;
+    while (_hasPendingOp || (_opQueue && xQueueReceive(_opQueue, &op, 0))) {
+        if (_hasPendingOp) {
+            op            = _pendingOp;
+            _hasPendingOp = false;
+        }
+        if (op.kind == ChannelOp::Kind::Add) {
+            try {
+                registration(op.channel);
+            } catch (...) {
+                _pendingOp    = op;
+                _hasPendingOp = true;
+                break;
+            }
+        } else {
+            op.channel->begin_closing();
+            deregistration(op.channel);
+            _zombies.push_back(op.channel);
+        }
     }
+
+    reap_channels();
 
     // To avoid starving other channels when one has a lot
     // of traffic, we poll the other channels before the last
     // one that returned a line.
-    _mutex_pollLine.lock();
+    xSemaphoreTake(_mutex_pollLine, portMAX_DELAY);
 
     for (auto channel : _channelq) {
         // Skip the last channel in the loop
-        if (channel != _lastChannel && channel->pollLine(line) == Error::Ok) {
+
+        if (channel == _lastChannel) {
+            continue;
+        }
+
+        auto status = channel->pollLine(line);
+
+        if (status == Error::Ok) {
+            if (!channel->try_acquire_processing_ref()) {
+                continue;
+            }
             _lastChannel = channel;
-            _mutex_pollLine.unlock();
+            xSemaphoreGive(_mutex_pollLine);
             return _lastChannel;
         }
     }
-    _mutex_pollLine.unlock();
+    xSemaphoreGive(_mutex_pollLine);
     // If no other channel returned a line, try the last one
-    if (_lastChannel && _lastChannel->pollLine(line) == Error::Ok) {
-        return _lastChannel;
+    if (_lastChannel) {
+        auto status = _lastChannel->pollLine(line);
+        if (status == Error::Ok) {
+            if (!_lastChannel->try_acquire_processing_ref()) {
+                _lastChannel = nullptr;
+                return _lastChannel;
+            }
+            return _lastChannel;
+        }
     }
     _lastChannel = nullptr;
     return _lastChannel;

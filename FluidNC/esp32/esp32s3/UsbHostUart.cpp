@@ -29,8 +29,7 @@ void UsbHostUart::begin() {
     // can take over — this prevents the config file from killing the only
     // serial console on boards without a USB-serial chip.
     if (tusb_inited()) {
-        log_error("USB Host: set USBCDC/Enable to OFF to use USB host (they share the USB port). "
-                  "WARNING: this will disable the native USB serial console.");
+        log_warn("USB Host: USBCDC/Enable must be OFF to use usb_host");
         return;
     }
 
@@ -132,6 +131,10 @@ void UsbHostUart::registerInputPin(pinnum_t pinnum, InputPin* pin) {
 }
 
 void UsbHostUart::group(Configuration::HandlerBase& handler) {
+    // @config baud
+    // @default 115200
+    // Bit rate for the USB virtual COM port. Only the txd/rxd data lines and
+    // baud apply to a USB-host UART; there are no gpio pin assignments.
     handler.item("baud", _baud, 2400, 3000000);
 }
 

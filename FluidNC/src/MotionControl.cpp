@@ -4,6 +4,7 @@
 // Use of this source code is governed by a GPLv3 license that can be found in the LICENSE file.
 
 #include "MotionControl.h"
+#include "ArcSegments.h"
 
 #include "Machine/MachineConfig.h"
 #include "Machine/Homing.h"  // run_cycles
@@ -16,6 +17,7 @@
 #include "State.h"           // State
 
 #include <cmath>
+#include <vector>
 
 // M_PI is not defined in standard C/C++ but some compilers
 // support it anyway.  The following suppresses Intellisense
@@ -77,9 +79,15 @@ bool mc_move_motors(float* target, plan_line_data_t* pl_data) {
         // While we are waiting for room in the buffer, look for realtime
         // commands and other situations that could cause state changes.
         protocol_execute_realtime();
-        if (sys.abort()) {
+        // Bail on abort, and on Critical: a hard limit processed during this
+        // wait stops the steppers without setting abort or clearing the
+        // planner, so the buffer would never drain and this loop would spin
+        // until Ctrl-X.  Alarm is deliberately not included: $X clears it
+        // without resyncing the parser position to the machine, whereas
+        // Critical can only be cleared by Ctrl-X, which does.
+        if (sys.abort() || state_is(State::Critical)) {
             mc_pl_data_inflight = NULL;
-            return submitted_result;  // Bail, if system abort.
+            return submitted_result;
         }
     }
 
@@ -109,11 +117,63 @@ static bool mc_linear_no_check(float* target, plan_line_data_t* pl_data, float* 
 }
 bool mc_linear(float* target, plan_line_data_t* pl_data, float* position) {
     if (!pl_data->is_jog && !pl_data->limits_checked) {  // soft limits for jogs have already been dealt with
-        if (config->_kinematics->invalid_line(target)) {
+        if (config->_kinematics->invalid_line(target, pl_data)) {
             return false;
         }
     }
     return mc_linear_no_check(target, pl_data, position);
+}
+
+void mc_clustered_linear_move(float* target, plan_line_data_t* pl_data, float* position, const std::vector<float>& clustered_values) {
+    float segment_start[MAX_N_AXIS];
+    float segment_target[MAX_N_AXIS];
+    float increment[MAX_N_AXIS];
+
+    size_t cluster_count = clustered_values.size();
+    if (cluster_count == 0) {
+        return;
+    }
+
+    copyAxes(segment_start, position);
+    copyAxes(segment_target, position);
+
+    auto n_axis = Axes::_numberAxis;
+    for (axis_t axis = X_AXIS; axis < n_axis; axis++) {
+        increment[axis] = (target[axis] - position[axis]) / float(cluster_count);
+    }
+
+    for (size_t cluster = 0; cluster < cluster_count; cluster++) {
+        plan_line_data_t segment_data = *pl_data;
+        segment_data.report_target    = target;  // full commanded endpoint, for soft limit diagnostics
+
+        if (segment_data.motion.inverseTime) {
+            // G93 inverse-time feed specifies the total move duration. When one
+            // logical move is split into multiple planner blocks, each block must
+            // be assigned a proportionally shorter duration so the overall time
+            // remains unchanged.
+            segment_data.feed_rate *= float(cluster_count);
+        }
+
+        for (axis_t axis = X_AXIS; axis < n_axis; axis++) {
+            if (cluster + 1 == cluster_count) {
+                segment_target[axis] = target[axis];
+            } else {
+                segment_target[axis] += increment[axis];
+            }
+        }
+
+        segment_data.spindle_speed = static_cast<SpindleSpeed>(clustered_values[cluster]);
+        mc_linear(segment_target, &segment_data, segment_start);
+        // Stop at the first rejected segment.  limit_error() only queues the
+        // alarm, so soft_limit (set synchronously) is what stops the next
+        // segment from raising a second alarm, each with its 500 ms delay,
+        // before the state has changed to Critical.
+        if (sys.abort() || soft_limit || state_is(State::Alarm) || state_is(State::Critical)) {
+            return;
+        }
+
+        copyAxes(segment_start, segment_target);
+    }
 }
 
 // Execute an arc in offset mode format. position == current xyz, target == target xyz,
@@ -173,13 +233,14 @@ void mc_arc(float*            target,
         }
     }
 
-    // NOTE: Segment end points are on the arc, which can lead to the arc diameter being smaller by up to
-    // (2x) arc_tolerance. For 99% of users, this is just fine. If a different arc segment fit
-    // is desired, i.e. least-squares, midpoint on arc, just change the mm_per_arc_segment calculation.
+    // NOTE: Segment end points are on the arc, so no chord deviates from the arc by more than
+    // arc_tolerance, but the chords lie inside the circle.  If a different arc segment fit
+    // is desired, i.e. least-squares, midpoint on arc, just change arc_segment_count().
     // For most uses, this value should not exceed 2000.
-    uint16_t segments =
-        uint16_t(floorf(fabsf(0.5F * angular_travel * radius) / sqrtf(config->_arcTolerance * (2 * radius - config->_arcTolerance))));
-    if (segments) {
+    uint16_t segments = arc_segment_count(radius, angular_travel, config->_arcTolerance);
+    // A single chord needs no subdivision; skipping this block leaves pl_data (notably the
+    // inverse-time feed mode) untouched for the final mc_linear() below.
+    if (segments > 1) {
         // Multiply inverse feed_rate to compensate for the fact that this movement is approximated
         // by a number of discrete segments. The inverse feed_rate should be correct for the sum of
         // all segments.
@@ -201,27 +262,16 @@ void mc_arc(float*            target,
            For arc generation, the center of the circle is the axis of rotation and the radius vector is
            defined from the circle center to the initial position. Each line segment is formed by successive
            vector rotations. Single precision values can accumulate error greater than tool precision in rare
-           cases. So, exact arc path correction is implemented. This approach avoids the problem of too many very
-           expensive trig operations [sin(),cos(),tan()] which can take 100-200 usec each to compute.
+           cases. So, exact arc path correction is implemented every N_ARC_CORRECTION segments. This approach
+           avoids the problem of too many very expensive trig operations [sin(),cos(),tan()].
 
-           Small angle approximation may be used to reduce computation overhead further. A third-order approximation
-           (second order sin() has too much error) holds for most, if not, all CNC applications. Note that this
-           approximation will begin to accumulate a numerical drift error when theta_per_segment is greater than
-           ~0.25 rad(14 deg) AND the approximation is successively used without correction several dozen times. This
-           scenario is extremely unlikely, since segment lengths and theta_per_segment are automatically generated
-           and scaled by the arc tolerance setting. Only a very large arc tolerance setting, unrealistic for CNC
-           applications, would cause this numerical drift error. However, it is best to set N_ARC_CORRECTION from a
-           low of ~4 to a high of ~20 or so to avoid trig operations while keeping arc generation accurate.
-
-           This approximation also allows mc_arc to immediately insert a line segment into the planner
-           without the initial overhead of computing cos() or sin(). By the time the arc needs to be applied
-           a correction, the planner should have caught up to the lag caused by the initial mc_arc overhead.
-           This is important when there are successive arc motions.
+           The per-segment rotation uses exact cos() and sin(), computed once per arc.  An earlier
+           small-angle approximation let the radius drift noticeably on small arcs, where
+           theta_per_segment is large, exceeding the arc tolerance.
         */
-        // Computes: cos_T = 1 - theta_per_segment^2/2, sin_T = theta_per_segment - theta_per_segment^3/6) in ~52usec
-        float cos_T = 2.0f - theta_per_segment * theta_per_segment;
-        float sin_T = theta_per_segment * 0.16666667f * (cos_T + 4.0f);
-        cos_T *= 0.5;
+        float cos_T;
+        float sin_T;
+        arc_segment_rotation(theta_per_segment, cos_T, sin_T);
         float    sin_Ti;
         float    cos_Ti;
         uint16_t i;
@@ -252,12 +302,12 @@ void mc_arc(float*            target,
             }
             pl_data->feed_rate = original_feedrate;  // This restores the feedrate kinematics may have altered
             mc_linear(position, pl_data, previous_position);
-            previous_position[axis_0]      = position[axis_0];
-            previous_position[axis_1]      = position[axis_1];
-            previous_position[axis_linear] = position[axis_linear];
-            // Bail mid-circle on system abort. Runtime command check already performed by mc_linear.
-
-            if (sys.abort() || state_is(State::Alarm)) {
+            // All axes, as the A/B/C axes also move with each segment
+            copyAxes(previous_position, position);
+            // Bail mid-circle on system abort or alarm (e.g. a hard limit), so the
+            // remaining segments are not planned into a buffer that will never run.
+            // Runtime command check already performed by mc_linear.
+            if (sys.abort() || state_is(State::Alarm) || state_is(State::Critical)) {
                 return;
             }
         }

@@ -12,12 +12,7 @@
 #include "Machine/MachineConfig.h"
 #include "Configuration/JsonGenerator.h"
 #include "Report.h"  // git_info
-
-#include <Esp.h>
-
-#include <sstream>
-#include <iomanip>
-
+#include "Driver/SysStats.h"
 #include "Module.h"
 
 namespace WebUI {
@@ -70,26 +65,19 @@ namespace WebUI {
         // Used by js/statusdlg.js
         static Error showSysStatsJSON(const char* parameter, AuthenticationLevel auth_level, Channel& out) {  // ESP420
 
-            JSONencoder j(&out);
+            // Tagged so a raw serial-shaped channel (UART) wraps the
+            // output in [JSON:...] lines,
+            // distinguishing JSON payload lines from the ok/error line that
+            // terminates the command -- see UartChannel::out_acked(). Over
+            // WSChannel/WebClient (real WebSocket/HTTP), the tag is a no-op:
+            // those channels already have their own message framing.
+            JSONencoder j(&out, "SysStats");
             j.begin();
             j.member("cmd", "420");
             j.member("status", "ok");
             j.begin_array("data");
 
-            j.id_value_object("Chip ID", (uint16_t)(ESP.getEfuseMac() >> 32));
-            j.id_value_object("CPU Cores", ESP.getChipCores());
-
-            std::ostringstream msg;
-            msg << ESP.getCpuFreqMHz() << "Mhz";
-            j.id_value_object("CPU Frequency", msg.str());
-
-            std::ostringstream msg2;
-            msg2 << std::fixed << std::setprecision(1) << temperatureRead() << "°C";
-            j.id_value_object("CPU Temperature", msg2.str());
-
-            j.id_value_object("Free memory", formatBytes(ESP.getFreeHeap()));
-            j.id_value_object("SDK", ESP.getSdkVersion());
-            j.id_value_object("Flash Size", formatBytes(ESP.getFlashChipSize()));
+            platform_sys_stats(j);
 
             for (auto const& module : ModuleFactory::objects()) {
                 module->wifi_stats(j);
@@ -104,8 +92,9 @@ namespace WebUI {
             return Error::Ok;
         }
 
-        static void send_json_command_response(Channel& out, uint cmdID, bool isok, const std::string& message) {
-            JSONencoder j(&out);
+        static void send_json_command_response(Channel& out, uint32_t cmdID, bool isok, const std::string& message) {
+            // See showSysStatsJSON() above for why this is tagged.
+            JSONencoder j(&out, "CmdResponse");
             j.begin();
             j.member("cmd", String(cmdID).c_str());
             j.member("status", isok ? "ok" : "error");
@@ -118,16 +107,7 @@ namespace WebUI {
                 return showSysStatsJSON(parameter, auth_level, out);
             }
 
-            log_stream(out, "Chip ID: " << (uint16_t)(ESP.getEfuseMac() >> 32));
-            log_stream(out, "CPU Cores: " << ESP.getChipCores());
-            log_stream(out, "CPU Frequency: " << ESP.getCpuFreqMHz() << "Mhz");
-
-            std::ostringstream msg;
-            msg << std::fixed << std::setprecision(1) << temperatureRead() << "°C";
-            log_stream(out, "CPU Temperature: " << msg.str());
-            log_stream(out, "Free memory: " << formatBytes(ESP.getFreeHeap()));
-            log_stream(out, "SDK: " << ESP.getSdkVersion());
-            log_stream(out, "Flash Size: " << formatBytes(ESP.getFlashChipSize()));
+            platform_sys_stats(out);
 
             for (auto const& module : Modules()) {
                 module->build_info(out);
@@ -152,7 +132,7 @@ namespace WebUI {
                 return Error::InvalidValue;
             }
 
-            Error ret = do_command_or_setting(p, v, auth_level, out);
+            Error ret = do_command_or_setting(p, v, true, auth_level, out);
             if (isJSON) {
                 send_json_command_response(out, 401, ret == Error::Ok, errorString(ret));
             }
@@ -162,7 +142,8 @@ namespace WebUI {
 
         // Used by js/setting.js
         static Error listSettingsJSON(const char* parameter, AuthenticationLevel auth_level, Channel& out) {  // ESP400
-            JSONencoder j(&out);
+            // See showSysStatsJSON() above for why this is tagged.
+            JSONencoder j(&out, "Settings");
             j.begin();
             j.member("cmd", "400");
             j.member("status", "ok");
@@ -192,7 +173,8 @@ namespace WebUI {
                 }
             }
 
-            JSONencoder j(&out);
+            // See showSysStatsJSON() above for why this is tagged.
+            JSONencoder j(&out, "EEPROM");
 
             j.begin();
             j.begin_array("EEPROM");
@@ -248,15 +230,15 @@ namespace WebUI {
             // RU - need user or admin password to read
             // WU - need user or admin password to set
             // WA - need admin password to set
-            new WebCommand(NULL, WEBCMD, WU, "ESP420", "System/Stats", showSysStats, anyState);
+            new WebReportCommand(NULL, WEBCMD, WU, "ESP420", "System/Stats", showSysStats, anyState);
             new WebCommand("RESTART", WEBCMD, WA, "ESP444", "System/Control", setSystemMode);
 
             //      new WebCommand("ON|OFF", WEBCMD, WA, "ESP115", "Radio/State", setRadioState);
 
             new WebCommand("P=position T=type V=value", WEBCMD, WA, "ESP401", "WebUI/Set", setWebSetting);
-            new WebCommand(NULL, WEBCMD, WU, "ESP400", "WebUI/List", listSettings, anyState);
-            new WebCommand(NULL, WEBCMD, WG, "ESP0", "WebUI/Help", showWebHelp, anyState);
-            new WebCommand(NULL, WEBCMD, WG, "ESP", "WebUI/Help", showWebHelp, anyState);
+            new WebReportCommand(NULL, WEBCMD, WU, "ESP400", "WebUI/List", listSettings, anyState);
+            new WebReportCommand(NULL, WEBCMD, WG, "ESP0", "WebUI/Help", showWebHelp, anyState);
+            new WebReportCommand(NULL, WEBCMD, WG, "ESP", "WebUI/Help", showWebHelp, anyState);
         }
     };
     ModuleFactory::InstanceBuilder<WebCommands> web_commands_module __attribute__((init_priority(103))) ("web_commands", true);

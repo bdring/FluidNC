@@ -11,21 +11,95 @@
 #include "string_util.h"
 #include <freertos/FreeRTOS.h>
 #include <freertos/semphr.h>
-#include <mutex>
+#include "Arduino.h"
 
-Volume SD { "sd" };
+Volume SDVolume { "sd" };
 Volume LocalFS { "localfs" };
 
-uint32_t FluidPath::_refcnt = 0;
-static std::mutex sd_refcnt_mutex;
-static SemaphoreHandle_t sd_mount_lock = nullptr;
+namespace {
+    SemaphoreHandle_t sd_lifecycle_lock = xSemaphoreCreateMutex();
+    uint32_t          sd_mount_users    = 0;
 
-static void ensure_sd_mount_lock() {
-    if (!sd_mount_lock) {
-        sd_mount_lock = xSemaphoreCreateBinary();
-        if (sd_mount_lock) {
-            xSemaphoreGive(sd_mount_lock);
+    // Set when a mount attempt fails, so repeated requests do not each pay for
+    // a full card initialisation.  Cleared on the next success.
+    std::error_code       sd_failed_ec;
+    uint32_t              sd_failed_at         = 0;
+    constexpr uint32_t    sd_retry_holdoff_ms  = 3000;
+
+    // Waiting forever for this lock is not safe.  It is taken by whichever task
+    // wants the card, and a slow or failing card holds it for as long as the
+    // mount takes.  A web request blocked behind a mount running on the polling
+    // task sat there past the task watchdog timeout and rebooted the board -
+    // the watchdog then names async_tcp as the task that failed to check in,
+    // while the task actually running is the one holding the lock.  Give up
+    // instead, and report the card as unavailable.
+    constexpr TickType_t sd_lock_timeout = pdMS_TO_TICKS(2000);
+
+    class SDLock {
+    public:
+        explicit SDLock(SemaphoreHandle_t lock, TickType_t timeout = sd_lock_timeout) : _lock(lock) {
+            _locked = _lock && xSemaphoreTake(_lock, timeout) == pdTRUE;
         }
+
+        SDLock(const SDLock&)            = delete;
+        SDLock& operator=(const SDLock&) = delete;
+        SDLock(SDLock&&)                 = delete;
+        SDLock& operator=(SDLock&&)      = delete;
+
+        ~SDLock() {
+            if (_locked) {
+                xSemaphoreGive(_lock);
+            }
+        }
+
+        bool locked() const { return _locked; }
+
+    private:
+        SemaphoreHandle_t _lock   = nullptr;
+        bool              _locked = false;
+    };
+
+    std::error_code sd_lock_error() {
+        return std::make_error_code(std::errc::not_enough_memory);
+    }
+}
+
+// SDMountState manages the SD card mount/unmount lifecycle. FluidPath copies
+// share a state, while independently created paths may have separate states.
+// The protected user count keeps the card mounted until the last state exits.
+SDMountState::SDMountState() {
+    SDLock lock(sd_lifecycle_lock);
+    if (!lock.locked()) {
+        throw stdfs::filesystem_error { "Failed to lock SD card mount state", sd_lock_error() };
+    }
+
+    if (sd_mount_users == 0) {
+        // A card that cannot be initialised takes a long time to fail, and
+        // sd_mount() tries twice.  WebUI asks for a directory listing every few
+        // seconds, and each attempt runs on the network task, which the task
+        // watchdog watches - so an unreadable card used to reboot the board
+        // over and over rather than simply reporting that it is unusable.
+        // Remember a failure briefly and fail fast within that window.  The
+        // window is short enough that swapping in a working card still gets
+        // picked up on the next attempt.
+        if (sd_failed_ec && (millis() - sd_failed_at) < sd_retry_holdoff_ms) {
+            throw stdfs::filesystem_error { "Failed to mount SD card", sd_failed_ec };
+        }
+        auto ec = sd_mount();
+        if (ec) {
+            sd_failed_ec = ec;
+            sd_failed_at = millis();
+            throw stdfs::filesystem_error { "Failed to mount SD card", ec };
+        }
+        sd_failed_ec = {};
+    }
+    ++sd_mount_users;
+}
+
+SDMountState::~SDMountState() {
+    SDLock lock(sd_lifecycle_lock);
+    if (lock.locked() && sd_mount_users && --sd_mount_users == 0) {
+        sd_unmount();
     }
 }
 
@@ -43,6 +117,21 @@ const std::string FluidPath::canonPath(std::string_view filename, const Volume& 
     // determine the file type, so we remove trailing slases.
     while (filename.length() > 1 && filename[filename.length() - 1] == '/') {
         filename.remove_suffix(1);
+    }
+
+    // A path that already begins with a volume's prefix has been resolved
+    // before; return it unchanged, so that resolving is idempotent.  On ESP32
+    // the prefixes ("/littlefs", "/sd") are absolute and the volume-name
+    // check below already maps them to themselves, but on native ports they
+    // are relative ("native_localfs", "native_sd"), and re-resolving one
+    // used to prepend the default volume's prefix a second time.
+    for (const Volume* v : { &LocalFS, &SDVolume }) {
+        const std::string& prefix = v->prefix;
+        if (!prefix.empty() && filename.substr(0, prefix.length()) == prefix &&
+            (filename.length() == prefix.length() || filename[prefix.length()] == '/')) {
+            ret = filename;
+            return ret;
+        }
     }
 
     if (filename[0] == '/') {
@@ -63,8 +152,8 @@ const std::string FluidPath::canonPath(std::string_view filename, const Volume& 
             ret += tail;
             return ret;
         }
-        if (string_util::equal_ignore_case(fsname, SD.name)) {
-            ret = SD.prefix;
+        if (string_util::equal_ignore_case(fsname, SDVolume.name)) {
+            ret = SDVolume.prefix;
             ret += tail;
             return ret;
         }
@@ -80,12 +169,11 @@ const std::string FluidPath::canonPath(std::string_view filename, const Volume& 
     return ret;
 }
 
-FluidPath::FluidPath(const std::string_view name, const Volume& fs, std::error_code* ecptr) : std::filesystem::path(canonPath(name, fs)) {
+FluidPath::FluidPath(const std::string_view name, const Volume& fs, std::error_code* ecptr) : stdfs::path(canonPath(name, fs)) {
     auto mount = *(++begin());  // Use the path iterator to get the first component
-    _isSD      = mount == "sd";
+    _isSD = mount == "sd";
 
     if (_isSD) {
-        std::lock_guard<std::mutex> ref_guard(sd_refcnt_mutex);
         if (!config->_sdCard->config_ok) {
             std::error_code ec = FluidError::SDNotConfigured;
             if (ecptr) {
@@ -94,63 +182,14 @@ FluidPath::FluidPath(const std::string_view name, const Volume& fs, std::error_c
             }
             throw stdfs::filesystem_error { "SD card is inaccessible", name, ec };
         }
-        if (_refcnt == 0) {
-            ensure_sd_mount_lock();
-            if (sd_mount_lock) {
-                xSemaphoreTake(sd_mount_lock, portMAX_DELAY);
+        try {
+            _sd_mount_state = std::make_shared<SDMountState>();
+        } catch (const stdfs::filesystem_error& ex) {
+            if (ecptr) {
+                *ecptr = ex.code();
+                return;
             }
-            auto ec = sd_mount();
-            if (ec) {
-                if (sd_mount_lock) {
-                    xSemaphoreGive(sd_mount_lock);
-                }
-                if (ecptr) {
-                    *ecptr = ec;
-                    return;
-                }
-                throw stdfs::filesystem_error { "SD card is inaccessible", name, ec };
-            }
-        }
-        ++_refcnt;
-    }
-}
-
-FluidPath::FluidPath(const FluidPath& o) : path(o), _isSD(o._isSD) {
-    if (this != &o && _isSD) {
-        ++_refcnt;
-    }
-}
-
-FluidPath::FluidPath(FluidPath&& o) : path(std::move(o)), _isSD(o._isSD) {
-    if (this != &o) {
-        // After a move, the other object is dead so we do not want
-        // to decrement the refcount on destruction
-        o._isSD = false;
-    }
-}
-
-FluidPath& FluidPath::operator=(const FluidPath& o) {
-    stdfs::path::operator=(o);
-
-    _isSD = o._isSD;
-    if (&o != this && _isSD) {
-        ++_refcnt;
-    }
-    return *this;
-}
-
-FluidPath& FluidPath::operator=(FluidPath&& o) {
-    std::swap(_isSD, o._isSD);
-    stdfs::path::operator=(std::move(o));
-    return *this;
-}
-
-FluidPath::~FluidPath() {
-    std::lock_guard<std::mutex> ref_guard(sd_refcnt_mutex);
-    if (_isSD && (_refcnt && --_refcnt == 0)) {
-        sd_unmount();
-        if (sd_mount_lock) {
-            xSemaphoreGive(sd_mount_lock);
+            throw stdfs::filesystem_error { "SD card is inaccessible", name, ex.code() };
         }
     }
 }

@@ -70,6 +70,7 @@ const std::map<Error, const char*> ErrorNames = {
     { Error::Eof, "End of file" },
     { Error::Reset, "System Reset" },
     { Error::NoData, "No Data" },
+    { Error::Deferred, "Deferred" },
     { Error::AnotherInterfaceBusy, "Another interface is busy" },
     { Error::BadPinSpecification, "Bad Pin Specification" },
     { Error::BadRuntimeConfigSetting, "Bad Runtime Config Setting" },
@@ -89,4 +90,5 @@ const std::map<Error, const char*> ErrorNames = {
     { Error::FlowControlStackOverflow, "Flow Control Stack Overflow" },
     { Error::ParameterAssignmentFailed, "Parameter Assignment Failed" },
     { Error::GcodeValueWordInvalid, "Gcode invalid word value" },
+    { Error::GcodeNoSavedModalState, "Gcode M72 without saved modal state" },
 };

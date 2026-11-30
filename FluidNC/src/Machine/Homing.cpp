@@ -88,6 +88,14 @@ namespace Machine {
             return;
         }
 
+        // Rearm limit switches before checking them in pulloff phases
+        // This allows inactive events to clear the limit bits
+        if (_phase == Pulloff0 || _phase == Pulloff1 || _phase == Pulloff2) {
+            config->_kinematics->rearmLimits(_phaseAxes, _phaseMotors);
+        }
+
+        mc_dwell(10);  // Run the protocol loop to handle switch events after rearm
+
         // Cycle stop in pulloff is success unless
         // the limit switches are still active.
         if (limited() & _phaseMotors) {
@@ -117,6 +125,14 @@ namespace Machine {
         }
 
         log_debug("Homing nextPhase " << phaseName(_phase));
+
+        // Tell the motors which approach phase is active so that drivers
+        // with phase-dependent settings (e.g. Trinamic StallGuard
+        // thresholds) can retune for the seek vs feed rate.
+        if (_phase == FastApproach || _phase == SlowApproach) {
+            Axes::set_homing_phase(_cycleAxes, _phase == FastApproach);
+        }
+
         if (_phase == CycleDone || (_phase == Phase::Pulloff2 && !needsPulloff2(_cycleMotors))) {
             set_mpos();
             nextCycle();
@@ -139,6 +155,13 @@ namespace Machine {
         }
 
         if (_phase == Phase::PrePulloff) {
+            // A previous approach (including an aborted one) may have disarmed
+            // a switch that has since released. Refresh it before deciding
+            // whether an initial pull-off is actually required.
+            config->_kinematics->rearmLimits(_phaseAxes, _phaseMotors);
+            if (!mc_dwell(10) || _phase != Phase::PrePulloff) {
+                return;
+            }
             if (!(limited() & _phaseMotors)) {
                 // No initial pulloff needed
                 nextPhase();
@@ -188,6 +211,7 @@ namespace Machine {
 
     void Homing::done() {
         log_debug("Homing done");
+        _phase = Phase::None;
 
         if (sys.abort()) {
             return;  // Did not complete. Alarm state set by mc_alarm.
@@ -215,6 +239,7 @@ namespace Machine {
             while (!_remainingCycles.empty()) {
                 _remainingCycles.pop();
             }
+            _phase = Phase::None;
             return;
         }
         if (_remainingCycles.empty()) {
@@ -235,9 +260,11 @@ namespace Machine {
     }
 
     void Homing::fail(ExecAlarm alarm) {
-        Stepper::reset();  // Stop moving
+        _phase = Phase::None;  // The cycle is over; a stale approach phase must not outlive it
+        Stepper::reset();      // Stop moving
         send_alarm(alarm);
         Axes::set_homing_mode(_cycleAxes, false);  // tell motors homing is done...failed
+        config->_kinematics->rearmLimits(_cycleAxes, _cycleMotors);
         Axes::set_disable(Stepping::_idleMsecs != 255, false);
     }
 

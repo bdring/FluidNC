@@ -12,6 +12,7 @@
 #include <soc/soc_caps.h>
 #include <driver/ledc.h>
 #include <cstdint>
+#include <esp_rom_gpio.h>  // esp_rom_gpio_connect_out_signal
 
 #if CONFIG_IDF_TARGET_ESP32  // ESP32/PICO-D4
 #    include <esp32/rom/gpio.h>
@@ -46,7 +47,7 @@ static objnum_t allocateChannel() {
 
     Assert(nextLedcChannel < LEDC_CHANNEL_MAX, "Out of LEDC PwmPin channels");
     auto result = nextLedcChannel;
-    nextLedcChannel += (LEDC_CHANNEL_MAX / LEDC_TIMER_MAX);
+    nextLedcChannel += (int(LEDC_CHANNEL_MAX) / int(LEDC_TIMER_MAX));
     return result;
 }
 
@@ -80,7 +81,7 @@ PwmPin::PwmPin(pinnum_t gpio, bool isActiveLow, uint32_t frequency) : _gpio(gpio
 
 #ifdef SOC_LEDC_SUPPORT_HS_MODE
     // Only ESP32 has LEDC_HIGH_SPEED_MODE with 8 channels per group
-    ledc_mode_t speedmode = ledc_mode_t(int(_channel / (LEDC_CHANNEL_MAX / LEDC_SPEED_MODE_MAX)));
+    ledc_mode_t speedmode = ledc_mode_t(int(_channel) / (int(LEDC_CHANNEL_MAX) / int(LEDC_SPEED_MODE_MAX)));
 #else
     ledc_mode_t speedmode = LEDC_LOW_SPEED_MODE;
 #endif
@@ -141,7 +142,7 @@ void IRAM_ATTR PwmPin::setDuty(uint32_t duty) {
 
 #ifdef SOC_LEDC_SUPPORT_HS_MODE
     // Only ESP32 has LEDC_HIGH_SPEED_MODE with 8 channels per group
-    ledc_mode_t speedmode = ledc_mode_t(int(_channel / (LEDC_CHANNEL_MAX / LEDC_SPEED_MODE_MAX)));
+    ledc_mode_t speedmode = ledc_mode_t(int(_channel) / (int(LEDC_CHANNEL_MAX) / int(LEDC_SPEED_MODE_MAX)));
 #else
     ledc_mode_t speedmode = LEDC_LOW_SPEED_MODE;
 #endif
@@ -172,5 +173,5 @@ void IRAM_ATTR PwmPin::setDuty(uint32_t duty) {
 PwmPin::~PwmPin() {
     // XXX we need to release the channel so it can be reused by later calls to pwmInit
 #define MATRIX_DETACH_OUT_SIG 0x100
-    gpio_matrix_out(_gpio, MATRIX_DETACH_OUT_SIG, false, false);
+    esp_rom_gpio_connect_out_signal(_gpio, MATRIX_DETACH_OUT_SIG, false, false);
 }

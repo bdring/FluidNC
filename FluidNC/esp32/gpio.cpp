@@ -9,7 +9,7 @@
 
 #include "driver/gpio.h"
 #include "hal/gpio_hal.h"
-#include "rom/gpio.h"  // gpio_matrix_*
+#include "esp_rom_gpio.h"  // esp_rom_gpio_connect_out_signal
 
 static gpio_dev_t* _gpio_dev = GPIO_HAL_GET_HW(GPIO_PORT_0);
 
@@ -78,7 +78,7 @@ void gpio_route(pinnum_t pin, uint32_t signal) {
     gpio_num_t gpio = (gpio_num_t)pin;
     PIN_FUNC_SELECT(GPIO_PIN_MUX_REG[gpio], PIN_FUNC_GPIO);
     gpio_set_direction(gpio, (gpio_mode_t)GPIO_MODE_DEF_OUTPUT);
-    gpio_matrix_out(gpio, signal, 0, 0);
+    esp_rom_gpio_connect_out_signal(gpio, signal, false, false);
 }
 
 typedef uint64_t gpio_mask_t;
@@ -158,6 +158,26 @@ static void gpio_send_event(int32_t gpio_num, bool active) {
             protocol_send_event_from_ISR(active ? &pinActiveEvent : &pinInactiveEvent, arg);
         }
         gpios_update(gpios_current, gpio_num, active);
+    }
+}
+
+void gpio_disarm(int32_t gpio_num) {
+    gpios_update(gpios_interest, gpio_num, false);
+}
+
+void gpio_rearm(int32_t gpio_num) {
+    auto mask = gpio_mask(gpio_num);
+    if (!(gpios_interest & mask)) {
+        gpios_interest |= mask;
+        // If the GPIO is now inactive, send the corresponding event
+        // to update the Pin state.  Don't send a duplicate event if
+        // the GPIO is still active.
+        if (!(get_gpios() & mask)) {
+            auto arg = gpioArgs[gpio_num];
+            if (arg) {
+                protocol_send_event_from_ISR(&pinInactiveEvent, arg);
+            }
+        }
     }
 }
 
