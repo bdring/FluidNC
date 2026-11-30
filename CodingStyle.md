@@ -78,3 +78,19 @@ using functions that have no class attached to them.
   when including a local file, use `"..."` syntax. Some IDE's
   actually have trouble compiling if not done correctly.
 - Never include a cpp file; always header files!
+
+## Flash writes
+
+Use `FileStream` for file writes on internal flash.  It acquires a
+`FlashSession` automatically for flash volumes, preventing a PARLIO step stream
+from overlapping the write.
+
+- New code that calls a direct flash API (`Update`, `esp_partition`,
+  `esp_flash`, or NVS) must hold a `FlashSession`.  Prefer
+  `FlashAccess::Reject`; use `Halt` only for an explicit stop-and-abort
+  operation such as a user-confirmed firmware update.
+- Existing direct writers in NVS, the WebUI firmware-update path, ArduinoOTA,
+  and ESP-NOW are outside the current FileStream guard scope.  They are
+  explicit file-level exceptions in `tools/check_flash_access.py`.
+- `python tools/check_flash_access.py` fails if a new direct flash-write API is
+  used outside the exception list.
