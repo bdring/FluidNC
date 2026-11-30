@@ -6,24 +6,32 @@
 // callback runs pulse_func at each step boundary.
 
 #include "Platform.h"
+#include "GCode.h"
 #include "Machine/MachineConfig.h"
+#include "MotionControl.h"
+#include "Protocol.h"
+#include "System.h"
 
 #include "Driver/delay_usecs.h"
 #include "Driver/fluidnc_gpio.h"
+#include "Driver/parlio_halt.h"
 #include "Driver/step_engine.h"
+#include "Spindles/Spindle.h"
 
 #include <Arduino.h>
+#include <freertos/task.h>
 #include <driver/gpio.h>
 #include <esp_attr.h>
 #include <esp_cache.h>
 #include <esp_clk_tree.h>
 #include <esp_err.h>
-#include <esp_heap_caps.h>
 #include <esp_private/gdma.h>
 #include <esp_private/gdma_link.h>
 #include <esp_private/periph_ctrl.h>
 #include <esp_rom_gpio.h>
+#include <hal/cache_ll.h>
 #include <hal/parlio_ll.h>
+#include <soc/ext_mem_defs.h>
 #include <soc/parlio_periph.h>
 
 namespace {
@@ -33,23 +41,35 @@ constexpr size_t CHUNK_COUNT = 8;
 constexpr size_t RING_WORDS  = CHUNK_WORDS * CHUNK_COUNT;
 constexpr size_t CHUNK_BYTES = CHUNK_WORDS * sizeof(uint16_t);
 
+constexpr uint32_t HALT_MARGIN_US = 5000;
+constexpr uint32_t HALT_MAX_US    = 80000;
+constexpr uint32_t ABORT_MAX_US   = 20000;
+
+// Static L2MEM ring.  The CPU uses the non-cacheable alias so the refill ISR
+// never needs cache maintenance.
+alignas(64) uint16_t ring_storage[RING_WORDS];
+
 gdma_channel_handle_t  dma   = nullptr;
 gdma_link_list_handle_t link = nullptr;
 uintptr_t              head  = 0;
-uint16_t*              ring  = nullptr;
+uint16_t*              ring_dma = ring_storage;
+uint16_t*              ring_cpu = nullptr;
 size_t                 ring_align  = 4;
 bool                   dma_started = false;
 
-uint32_t pulse_words = 4;
-uint32_t dir_words   = 0;
+uint32_t pulse_words      = 4;
+uint32_t dir_words        = 0;
 uint32_t step_invert_mask = 0;
 uint32_t step_pin_mask    = 0;
 
-volatile uint32_t delay_words     = 1000;
-volatile uint32_t next_ticks      = 1000;
-volatile uint32_t dir_mask        = 0;
-volatile uint32_t idle_word       = 0;
-volatile uint32_t pulse_data      = 0;
+// Cached at init; avoids a config lookup on every direction change.
+uint32_t data_pin_mask = 0;
+
+uint32_t delay_words        = 1000;
+uint32_t next_ticks         = 1000;
+uint32_t dir_mask           = 0;
+volatile uint32_t idle_word = 0;
+uint32_t pulse_data         = 0;
 
 static void IRAM_ATTR updateIdleWord(uint32_t value) {
     if (idle_word != value) {
@@ -57,48 +77,215 @@ static void IRAM_ATTR updateIdleWord(uint32_t value) {
         parlio_ll_tx_set_idle_data_value(&PARL_IO, value);
     }
 }
-volatile uint32_t remaining_dir   = 0;
-volatile uint32_t remaining_pulse = 0;
-volatile uint32_t remaining_delay = 0;
+uint32_t remaining_dir   = 0;
+uint32_t remaining_pulse = 0;
+uint32_t remaining_delay = 0;
 
-volatile bool    running          = false;
-volatile bool    start_pending    = false;
-volatile bool    stop_requested   = false;
-volatile bool    end_after_words  = false;
-volatile bool    stream_done      = false;
-volatile uint8_t refill_chunk     = 0;
-volatile uint8_t drain_remaining  = 0;
+volatile bool     running         = false;
+volatile bool     start_pending   = false;
+volatile bool     stop_requested  = false;
+bool              end_after_words = false;
+volatile bool     stream_done     = false;
+volatile uint32_t flash_sessions  = 0;
+bool              flash_ready     = false;
+volatile bool     halt_active     = false;
+uint8_t           refill_chunk    = 0;
+uint8_t           drain_remaining = 0;
 
 bool (*pulse_cb)(void) = nullptr;
+
+enum class ParlioFault : uint8_t {
+    None,
+    FlashDuringMotion,
+    HaltTimeout,
+};
+
+volatile ParlioFault fault = ParlioFault::None;
 
 void resetGenerator();
 
 portMUX_TYPE mux = portMUX_INITIALIZER_UNLOCKED;
 
+// Wait for an ISR-updated flag from a task with a bounded timeout.
+static bool waitForFlag(volatile bool* flag, bool value, uint32_t start_ms, uint32_t timeout_ms) {
+    while (*flag != value) {
+        if ((uint32_t)(millis() - start_ms) >= timeout_ms) {
+            return false;
+        }
+        vTaskDelay(pdMS_TO_TICKS(1));
+    }
+    return true;
+}
+
+volatile bool halt_abort_done = false;
+
+static void haltAbort(void*) {
+    // Stop the spindle before sys.abort() makes Spindle::stop() a no-op.
+    if (spindle) {
+        spindle->stop();
+    }
+    mc_critical(ExecAlarm::AbortCycle);
+    sys.set_abort(true);
+    plan_reset();
+    plan_sync_position();
+    gc_sync_position();
+    halt_abort_done = true;
+}
+
+static const ArgEvent haltAbortEvent{ haltAbort };
+
+static void abortMotionFromTask() {
+    if (protocol_is_current_task()) {
+        haltAbort(nullptr);
+    } else {
+        protocol_send_event(&haltAbortEvent, nullptr);
+    }
+}
+
+static bool requestHaltAbort(uint32_t timeout_ms) {
+    if (protocol_is_current_task()) {
+        haltAbort(nullptr);
+        return true;
+    }
+    halt_abort_done = false;
+    protocol_send_event(&haltAbortEvent, nullptr);
+    return waitForFlag(&halt_abort_done, true, millis(), timeout_ms);
+}
+
+static uint32_t haltTimeoutUs() {
+    portENTER_CRITICAL(&mux);
+    uint32_t words = delay_words;
+    portEXIT_CRITICAL(&mux);
+
+    uint32_t timeout_us = words + RING_WORDS + HALT_MARGIN_US;
+    return timeout_us > HALT_MAX_US ? HALT_MAX_US : timeout_us;
+}
+
+static void failFlashSession() {
+    portENTER_CRITICAL(&mux);
+    flash_sessions = 0;
+    flash_ready    = false;
+    portEXIT_CRITICAL(&mux);
+}
+
+// Stop at the next step boundary, drain the ring, stop the spindle, and
+// abort the active job.  With haltIfMoving false, an active motion state
+// rejects the session without touching the engine.
+static bool beginFlash(bool haltIfMoving) {
+    uint32_t start_ms   = millis();
+    uint32_t timeout_ms = (haltTimeoutUs() + 999) / 1000;
+
+    // Join a session that has already halted, or claim a new one and snapshot
+    // the engine state in the same critical section.
+    bool active        = false;
+    bool pending_start = false;
+    for (;;) {
+        portENTER_CRITICAL(&mux);
+        if (flash_sessions == 0) {
+            flash_sessions = 1;
+            if (start_pending) {
+                start_pending = false;
+                pending_start = true;
+            }
+            if (running) {
+                active = true;
+            }
+            if (haltIfMoving && (active || pending_start)) {
+                halt_active = true;
+                fault       = ParlioFault::FlashDuringMotion;
+                if (active) {
+                    stop_requested = true;
+                } else {
+                    stream_done = true;
+                }
+            }
+            portEXIT_CRITICAL(&mux);
+            break;
+        }
+        if (flash_ready) {
+            flash_sessions = flash_sessions + 1;
+            portEXIT_CRITICAL(&mux);
+            return true;
+        }
+        portEXIT_CRITICAL(&mux);
+        if ((uint32_t)(millis() - start_ms) >= timeout_ms) {
+            return false;
+        }
+        vTaskDelay(pdMS_TO_TICKS(1));
+    }
+
+    if (!haltIfMoving && (active || pending_start || inMotionState())) {
+        failFlashSession();
+        return false;
+    }
+
+    if (active) {
+        if (!waitForFlag(&stream_done, true, start_ms, timeout_ms)) {
+            fault = ParlioFault::HaltTimeout;
+            if (spindle) {
+                spindle->stop();
+            }
+            log_error("PARLIO flash halt timed out waiting for stream_done");
+            failFlashSession();
+            abortMotionFromTask();
+            return false;
+        }
+
+        if (spindle) {
+            spindle->stop();
+        }
+
+        // A slow spindle stop must not consume the ring-drain timeout.
+        uint32_t drain_start_ms = millis();
+        if (!waitForFlag(&running, false, drain_start_ms, timeout_ms)) {
+            fault = ParlioFault::HaltTimeout;
+            log_error("PARLIO flash halt timed out waiting for the ring drain");
+            failFlashSession();
+            abortMotionFromTask();
+            return false;
+        }
+    } else if (pending_start && spindle) {
+        spindle->stop();
+    }
+
+    if (active || pending_start) {
+        if (!requestHaltAbort((ABORT_MAX_US + 999) / 1000)) {
+            fault = ParlioFault::HaltTimeout;
+            log_error("PARLIO flash halt timed out aborting the job");
+            failFlashSession();
+            return false;
+        }
+        log_error((active ? "PARLIO flash halt aborted the active job" : "PARLIO flash blocked a pending motion start"));
+    }
+
+    portENTER_CRITICAL(&mux);
+    flash_ready = true;
+    portEXIT_CRITICAL(&mux);
+    return true;
+}
+
 int IRAM_ATTR bitForPin(pinnum_t pin) {
-    auto bus = config->_parlio;
-    if (!bus || pin >= ParlioBus::NUM_DATA_PINS || !bus->_data_defined[pin]) {
+    if (pin < 0 || pin >= ParlioBus::NUM_DATA_PINS || !(data_pin_mask & (1UL << pin))) {
         return -1;
     }
     return (int)pin;
 }
 
-void syncChunk(uint8_t index) {
-    void* p = ring + (size_t)index * CHUNK_WORDS;
-    esp_cache_msync(p, CHUNK_BYTES, ESP_CACHE_MSYNC_FLAG_DIR_C2M);
+static inline IRAM_ATTR void syncChunk() {
+    asm volatile("fence rw, rw" ::: "memory");
 }
 
-void idleChunk(uint8_t index) {
-    uint16_t* dst = ring + (size_t)index * CHUNK_WORDS;
+static inline IRAM_ATTR void idleChunk(uint8_t index) {
+    uint16_t* dst = ring_cpu + (size_t)index * CHUNK_WORDS;
     uint16_t  v   = (uint16_t)idle_word;
     for (size_t i = 0; i < CHUNK_WORDS; ++i) {
         dst[i] = v;
     }
-    syncChunk(index);
+    syncChunk();
 }
 
-void fillChunk(uint8_t index) {
-    uint16_t* dst = ring + (size_t)index * CHUNK_WORDS;
+static inline IRAM_ATTR void fillChunk(uint8_t index) {
+    uint16_t* dst = ring_cpu + (size_t)index * CHUNK_WORDS;
 
     uint32_t idle      = idle_word;
     uint32_t pdata     = pulse_data;
@@ -133,7 +320,7 @@ void fillChunk(uint8_t index) {
             }
             stream_done     = true;
             drain_remaining = CHUNK_COUNT;
-            syncChunk(index);
+            syncChunk();
             return;
         }
 
@@ -165,7 +352,7 @@ void fillChunk(uint8_t index) {
     remaining_pulse = rpulse;
     remaining_delay = rdelay;
     updateIdleWord(idle);
-    syncChunk(index);
+    syncChunk();
 }
 
 bool IRAM_ATTR onDmaEof(gdma_channel_handle_t chan, gdma_event_data_t* ev, void* ctx) {
@@ -181,10 +368,12 @@ bool IRAM_ATTR onDmaEof(gdma_channel_handle_t chan, gdma_event_data_t* ev, void*
     // A motion armed by start_timer() starts at the next chunk boundary, so
     // the direction pins hold their previous levels until the first step word.
     if (start_pending && !running) {
-        start_pending  = false;
-        stop_requested = false;
-        resetGenerator();
-        running = true;
+        start_pending = false;
+        if (fault == ParlioFault::None && !flash_sessions && !halt_active) {
+            stop_requested = false;
+            resetGenerator();
+            running = true;
+        }
     }
 
     if (!running) {
@@ -202,6 +391,7 @@ bool IRAM_ATTR onDmaEof(gdma_channel_handle_t chan, gdma_event_data_t* ev, void*
     }
 
     portEXIT_CRITICAL_ISR(&mux);
+
     return false;
 }
 
@@ -303,13 +493,19 @@ bool initDma() {
         log_error("PARLIO GDMA chunk alignment mismatch");
         return false;
     }
-    ring_align = int_align;
-
-    ring = (uint16_t*)heap_caps_aligned_alloc(ring_align, RING_WORDS * sizeof(uint16_t), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
-    if (!ring) {
-        log_error("PARLIO ring alloc failed");
+    if (int_align > alignof(ring_storage)) {
+        log_error("PARLIO GDMA alignment exceeds static ring alignment");
         return false;
     }
+    ring_align = int_align;
+
+    uintptr_t ring_addr = (uintptr_t)ring_storage;
+    if (ring_addr < SOC_IRAM0_ADDRESS_LOW || ring_addr >= SOC_IRAM0_ADDRESS_HIGH) {
+        log_error("PARLIO ring is not in L2MEM");
+        return false;
+    }
+    ring_dma = ring_storage;
+    ring_cpu = (uint16_t*)CACHE_LL_L2MEM_NON_CACHE_ADDR(ring_dma);
 
     gdma_link_list_config_t link_cfg = {};
     link_cfg.num_items               = CHUNK_COUNT;
@@ -324,7 +520,7 @@ bool initDma() {
 
     gdma_buffer_mount_config_t mounts[CHUNK_COUNT] = {};
     for (size_t i = 0; i < CHUNK_COUNT; ++i) {
-        mounts[i].buffer           = ring + i * CHUNK_WORDS;
+        mounts[i].buffer           = ring_dma + i * CHUNK_WORDS;
         mounts[i].buffer_alignment = ring_align;
         mounts[i].length           = CHUNK_BYTES;
         mounts[i].flags.mark_eof   = 1;
@@ -352,6 +548,15 @@ bool initDma() {
         log_error("PARLIO GDMA callback register failed");
         return false;
     }
+
+    // Flush any dirty boot-time cache lines before the CPU starts using the
+    // non-cacheable alias.
+    if (esp_cache_msync(ring_dma, sizeof(ring_storage),
+                        ESP_CACHE_MSYNC_FLAG_DIR_C2M | ESP_CACHE_MSYNC_FLAG_INVALIDATE) != ESP_OK) {
+        log_error("PARLIO ring cache init failed");
+        return false;
+    }
+
     return true;
 }
 
@@ -439,7 +644,7 @@ bool startHardware(uint32_t idle_level) {
     return true;
 }
 
-void resetGenerator() {
+void IRAM_ATTR resetGenerator() {
     uint32_t min_ticks = 2 * pulse_words + dir_words;
     delay_words        = next_ticks;
     if (delay_words < min_ticks) {
@@ -465,6 +670,13 @@ uint32_t init_engine(uint32_t dir_delay_us, uint32_t pulse_delay_us, uint32_t& f
         return 0;
     }
 
+    data_pin_mask = 0;
+    for (int i = 0; i < ParlioBus::NUM_DATA_PINS; ++i) {
+        if (config->_parlio->_data_defined[i]) {
+            data_pin_mask |= (1UL << i);
+        }
+    }
+
     pulse_words = pulse_delay_us ? pulse_delay_us : 1;
     dir_words   = dir_delay_us;
     next_ticks  = 2 * pulse_words + dir_words;
@@ -484,6 +696,7 @@ uint32_t init_engine(uint32_t dir_delay_us, uint32_t pulse_delay_us, uint32_t& f
     if (!startHardware(idle_word)) {
         return 0;
     }
+
     return pulse_words;
 }
 
@@ -505,15 +718,15 @@ uint32_t init_step_pin(pinnum_t pin, bool inverted) {
 }
 
 void IRAM_ATTR set_dir_pin(pinnum_t pin, bool level) {
-    int bit = bitForPin(pin);
-    if (bit < 0) {
+    // Direction pins change only from the stepping ISR.
+    if (pin < 0 || pin >= ParlioBus::NUM_DATA_PINS || !(data_pin_mask & (1UL << pin))) {
         return;
     }
-    uint32_t mask = 1UL << bit;
+    uint32_t mask = 1UL << pin;
     if (level) {
-        __atomic_fetch_or(&dir_mask, mask, __ATOMIC_SEQ_CST);
+        dir_mask |= mask;
     } else {
-        __atomic_fetch_and(&dir_mask, ~mask, __ATOMIC_SEQ_CST);
+        dir_mask &= ~mask;
     }
 }
 
@@ -526,7 +739,7 @@ void IRAM_ATTR start_step() {
 }
 
 void IRAM_ATTR set_step_pin(pinnum_t id, bool level) {
-    if (id < 0 || id >= 16) {
+    if ((uint32_t)id >= ParlioBus::NUM_DATA_PINS) {
         return;
     }
     uint32_t bit = 1UL << (uint8_t)id;
@@ -566,7 +779,21 @@ void start_timer() {
     // The ring streams continuously; arm the motion and let onDmaEof() start
     // it at the next chunk boundary.
     parlio_ll_tx_set_idle_data_value(&PARL_IO, idle_word);
-    start_pending = true;
+
+    if (halt_active && !flash_sessions) {
+        parlio_reset_after_halt();
+    }
+
+    bool blocked;
+    portENTER_CRITICAL(&mux);
+    blocked       = flash_sessions || halt_active || fault != ParlioFault::None;
+    start_pending = !blocked;
+    portEXIT_CRITICAL(&mux);
+
+    if (blocked) {
+        log_error("PARLIO motion refused during flash halt");
+        abortMotionFromTask();
+    }
 }
 
 void IRAM_ATTR stop_timer() {
@@ -594,5 +821,37 @@ step_engine_t parlio_engine = {
 // clang-format on
 
 }  // namespace
+
+bool parlio_flash_begin() {
+    return beginFlash(true);
+}
+
+bool parlio_flash_begin(bool haltIfMoving) {
+    return beginFlash(haltIfMoving);
+}
+
+void parlio_flash_end() {
+    portENTER_CRITICAL(&mux);
+    if (flash_sessions) {
+        flash_sessions = flash_sessions - 1;
+        if (!flash_sessions) {
+            flash_ready = false;
+        }
+    }
+    portEXIT_CRITICAL(&mux);
+}
+
+bool parlio_reset_after_halt() {
+    portENTER_CRITICAL(&mux);
+    if (!halt_active || running || start_pending || flash_sessions || !stream_done || fault == ParlioFault::None) {
+        portEXIT_CRITICAL(&mux);
+        return false;
+    }
+    halt_active    = false;
+    fault          = ParlioFault::None;
+    stop_requested = false;
+    portEXIT_CRITICAL(&mux);
+    return true;
+}
 
 REGISTER_STEP_ENGINE(Parlio, &parlio_engine);
