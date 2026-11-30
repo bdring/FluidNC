@@ -22,6 +22,10 @@
 #    include <esp32s3/rom/gpio.h>
 #elif CONFIG_IDF_TARGET_ESP32C3
 #    include <esp32c3/rom/gpio.h>
+#elif CONFIG_IDF_TARGET_ESP32P4
+// P4 has no <esp32p4/rom/gpio.h> with gpio_matrix_out(); use the portable
+// esp_rom_gpio_connect_out_signal() below instead (see PwmPin::~PwmPin()).
+#    include <esp_rom_gpio.h>
 #else
 #    error Target CONFIG_IDF_TARGET is not supported
 #endif
@@ -150,6 +154,16 @@ void IRAM_ATTR PwmPin::setDuty(uint32_t duty) {
     // ledc_set_duty(speedmode, ledc_channel_t(c), duty);
     // This does:
 
+#if CONFIG_IDF_TARGET_ESP32P4
+    // Same sequence on the P4 register layout.  The fade parameters
+    // (gamma RAM) keep the values the initial ledc_set_duty() wrote.
+    auto& ch = LEDC.channel_group[speedmode].channel[c];
+    ch.duty_init.duty  = duty << 4;
+    ch.conf0.sig_out_en = on;
+    while (ch.conf1.duty_start) {}
+    ch.conf1.duty_start = on;
+    ch.conf0.para_up    = 1;
+#else
     auto& ch = LEDC.channel_group[speedmode].channel[c];
 
     // These can be ignored because they should have been set by initial set_duty / update_duty (ctor):
@@ -166,6 +180,7 @@ void IRAM_ATTR PwmPin::setDuty(uint32_t duty) {
     ch.conf1.duty_start = on;
     // -> ledc_ls_channel_update(speed_mode, channel); // Doesn't seem to hurt for high speed channels.
     ch.conf0.low_speed_update = 1;
+#endif
 
     // log_debug("Setting duty to " << duty);
 }

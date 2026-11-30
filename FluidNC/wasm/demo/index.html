@@ -42,6 +42,41 @@
   p select:focus-visible, p button:focus-visible, p input:focus-visible, #webuiPanel button:focus-visible, #urlBar:focus-visible {
     outline: 2px solid #1f6feb; outline-offset: 1px;
   }
+  /* Hidden until the "Tablet UI" button is pressed -- but NOT
+     via display:none (on the canvas or an ancestor): Emscripten's SDL
+     reads the canvas's *CSS-rendered* size at SDL_CreateWindow time (which
+     runs at boot, regardless of the button -- LCDChannel
+     inits unconditionally, same as real hardware), not its width/height
+     attributes, and a display:none canvas (or one inside a display:none
+     ancestor) collapses to a 0x0 box at that point, same class of bug as
+     the earlier max-height/width:auto one. position:absolute + a large
+     negative offset keeps its layout box (and therefore its real 800x1280
+     size) intact while parking it off-screen and out of the page's normal
+     flow (no reserved gap); .shown resets both to bring it into view.
+     outline (not border) matters here too, and is why: SDL's
+     Emscripten_CreateWindow probes for "is this canvas's size externally
+     CSS-controlled?" by setting its width/height attributes to 1x1 and
+     measuring the *rendered* box back. A <canvas> has no CSS width/height
+     of its own here, so its box is its intrinsic (attribute) size plus
+     border/padding -- box-sizing doesn't change that, since box-sizing
+     only governs how an explicit CSS width/height property is
+     interpreted, not a replaced element's intrinsic size -- so a border
+     pads that 1x1 probe to 3x3, and SDL (mis)concludes "yes, CSS controls
+     this" (SDL_WindowData::external_size = true). That flag then makes
+     every later browser resize re-read the canvas's *current* CSS box
+     (now already inflated by the border from the *previous* reading) and
+     push it straight into LVGL's display resolution via
+     lv_display_set_resolution() -- a compounding +2px-per-resize growth,
+     confirmed live (canvas.width actually observed climbing 800 -> 802 ->
+     804... across repeated resizes), while TabletGui's own layout stays
+     fixed at 800x1280, so the canvas just keeps stretching past it,
+     showing raw/black canvas background in the new area. outline draws
+     the same visible line without adding to the box that
+     getBoundingClientRect() (and so this probe) measures, so the 1x1
+     probe reads back 1x1 as intended and external_size stays false. */
+  #canvas { outline: 1px solid #ccc; margin-top: 1rem; display: block; position: absolute; left: -99999px; top: 0; }
+  #canvas.shown { position: static; left: auto; }
+  #tabletUiText { display: none; }
 </style>
 </head>
 <body>
@@ -91,6 +126,7 @@
   <button id="navReload" type="button" title="Reload" disabled>&#10227;</button>
   <input id="urlBar" type="text" value="fluidnc.local" spellcheck="false" aria-label="Address" disabled>
   <button id="browseButton" type="submit" disabled>Go</button>
+  <button id="tabletUiButton" type="button" aria-pressed="false">Tablet UI</button>
   <span id="webuiStatus"></span>
 </form>
 <p id="persistStatus" role="status"></p>
@@ -107,6 +143,13 @@
      FluidNC's own /files upload route.  Installed files persist in this
      browser like any other LocalFS file. -->
 <iframe id="webuiFrame" title="FluidNC WebUI"></iframe>
+<div id="tabletUiText">
+  <h2>Tablet UI</h2>
+  <p>Rendered by LVGL's own SDL driver (LCDChannel/tablet, normally
+    ESP32-P4-only hardware) -- see FluidNC/wasm/lcd_display_driver.cpp.
+    Click/drag like a touchscreen.</p>
+</div>
+<canvas id="canvas" width="800" height="1280" oncontextmenu="event.preventDefault()"></canvas>
 <div id="terminal"></div>
 
 <script crossorigin="anonymous" src="https://cdn.jsdelivr.net/npm/@xterm/xterm@5.5.0/lib/xterm.js"></script>
@@ -197,6 +240,21 @@ installTarget.addEventListener('change', () => {
 });
 const webuiFileInput = document.getElementById('webuiFileInput');
 const terminalEl = document.getElementById('terminal');
+const canvasEl = document.getElementById('canvas');
+const tabletUiText = document.getElementById('tabletUiText');
+const tabletUiButton = document.getElementById('tabletUiButton');
+
+// See #canvas's CSS comment for why this toggles position/left rather
+// than display -- FluidNC's own LVGL/SDL init (LCDChannel::init(), called
+// unconditionally at boot, same as real hardware) already rendered into
+// this canvas long before the user presses the button; showing it is
+// purely a visibility change, not a (re-)init.
+function showTabletUi(show) {
+  canvasEl.classList.toggle('shown', show);
+  tabletUiText.style.display = show ? '' : 'none';
+  tabletUiButton.setAttribute('aria-pressed', String(show));
+}
+tabletUiButton.addEventListener('click', () => showTabletUi(!canvasEl.classList.contains('shown')));
 
 // A small browser pointed at the virtual network.  The address bar takes
 // what you would type on a real setup -- fluidnc.local, the IP address, and
@@ -785,7 +843,7 @@ document.addEventListener('visibilitychange', () => {
   }
 });
 
-FluidNCModule().then(async (Module) => {
+FluidNCModule({ canvas: document.getElementById('canvas') }).then(async (Module) => {
   if (FluidNCVnet.attach(Module)) {
     for (const el of [urlBar, browseButton, navReload, installSelect, installTarget, uiNameInput]) {
       el.disabled = false;

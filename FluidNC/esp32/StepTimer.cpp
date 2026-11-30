@@ -90,6 +90,10 @@ uint32_t stepTimerInit(bool (*callback)(void)) {
 #        include "soc/timer_periph.h"
 #    endif
 
+#    if CONFIG_IDF_TARGET_ESP32P4
+#        include "esp_private/periph_ctrl.h"
+#    endif
+
 #    define IRAM IRAM_ATTR
 
 #    define TIMER_0 0
@@ -137,6 +141,28 @@ void IRAM stepTimerStop() {
 }
 
 uint32_t stepTimerInit(bool (*callback)(void)) {
+#    if CONFIG_IDF_TARGET_ESP32P4
+    // Unlike older chips, P4's timer groups are not clocked by default --
+    // both the APB/bus clock (needed just to access the registers below)
+    // and the timer's own functional clock (needed for the counter to
+    // actually run) have to be explicitly gated on via the HP_SYS_CLKRST
+    // block, and a clock source selected, before any of this peripheral's
+    // registers do anything. Without this, every register write below
+    // still appears to succeed, but the counter never increments and the
+    // alarm interrupt never fires -- the step timer ISR just never runs,
+    // silently. GPTIMER_CLK_SRC_PLL_F80M is 80MHz, matching the fTimers
+    // constant above, so STEPPING_FREQUENCY's divider math is unaffected.
+    PERIPH_RCC_ACQUIRE_ATOMIC(PERIPH_TIMG0_MODULE, timg0_rc) {
+        timer_ll_enable_bus_clock(0, true);
+    }
+    PERIPH_RCC_ATOMIC() {
+        timer_ll_set_clock_source(0, TIMER_0, GPTIMER_CLK_SRC_PLL_F80M);
+    }
+    PERIPH_RCC_ATOMIC() {
+        timer_ll_enable_clock(0, TIMER_0, true);
+    }
+#    endif
+
     timer_ll_enable_intr(&TIMERG0, TIMER_LL_EVENT_ALARM(TIMER_0), false);
     timer_ll_enable_counter(&TIMERG0, TIMER_0, false);
     timer_ll_set_reload_value(&TIMERG0, TIMER_0, 0ULL);
