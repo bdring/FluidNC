@@ -483,7 +483,7 @@ bool get_param(const param_ref_t& param_ref, float& value) {
 // NOTE: Thanks to Radu-Eosif Mihailescu for identifying the issues with using strtod().
 const int MAX_INT_DIGITS = 8;  // Maximum number of significant digits to accumulate
 
-static float uint_to_float(uint32_t intval, int exp) {
+static float uint_to_float(uint32_t intval, int32_t exp) {
     float fval = (float)intval;
     // Apply decimal. Should perform no more than two floating point multiplications for the
     // expected range of E0 to E-4.
@@ -520,7 +520,7 @@ bool read_float(const char* line, size_t& pos, float& result) {
 
     // Extract number into fast integer. Track decimal in terms of exponent value.
     uint32_t intval             = 0;
-    int      exp                = 0;
+    int32_t  exp                = 0;
     size_t   significant_digits = 0;
     bool     has_digit          = false;
     bool     isdecimal          = false;
