@@ -414,7 +414,7 @@ GCUpdatePos mc_probe_cycle(float* target, plan_line_data_t* pl_data, bool away, 
             log_info("Probe offset applied:");
             coords[gc_state.modal.coord_select]->set(coord_data);  // save it
             copyAxes(gc_state.coord_system, coord_data);
-            report_wco_counter = 0;
+            allChannels.notifyWco();
         }
 
         return GCUpdatePos::System;  // Successful probe cycle.

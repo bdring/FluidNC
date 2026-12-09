@@ -234,8 +234,21 @@ public:
     }
 
     void notifyState() { _reportState = true; }
-    void notifyOvr() { _reportOvr = true; }
-    void notifyWco() { _reportWco = true; }
+    // Force the next status report on this channel to include Ov: / WCO:.
+    // The counters are per channel so that one channel's report does not
+    // consume another channel's pending change notification.
+    void notifyOvr() {
+        _reportOvr  = true;
+        _ovrCounter = 0;
+    }
+    void notifyWco() {
+        _reportWco  = true;
+        _wcoCounter = 0;
+    }
+
+    // Status reports until Ov: / WCO: are included again; 0 means the next one
+    uint_fast8_t _ovrCounter = 0;
+    uint_fast8_t _wcoCounter = 0;
     void notifyNgc(CoordIndex coord) { _reportNgc = coord; }
 
     int peek() override { return -1; }

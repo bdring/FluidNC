@@ -170,6 +170,7 @@ void AllChannels::notifyState(void) {
 }
 
 void AllChannels::notifyOvr(void) {
+    Channel::notifyOvr();
     auto channels = snapshot_channels();
     for (auto channel : channels) {
         channel->notifyOvr();
@@ -178,6 +179,7 @@ void AllChannels::notifyOvr(void) {
 }
 
 void AllChannels::notifyWco(void) {
+    Channel::notifyWco();
     auto channels = snapshot_channels();
     for (auto channel : channels) {
         channel->notifyWco();

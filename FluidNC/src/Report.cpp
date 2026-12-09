@@ -61,8 +61,6 @@ void notifyf(const char* title, const char* format, ...) {
     }
 }
 
-Counter report_ovr_counter = 0;
-Counter report_wco_counter = 0;
 
 static const int coordStringLen = 20;
 static const int axesStringLen  = coordStringLen * MAX_N_AXIS;
@@ -539,8 +537,8 @@ void report_realtime_status(Channel& channel) {
         msg << "|Pn:" << report_pin_string;
     }
 
-    if (report_wco_counter > 0) {
-        report_wco_counter--;
+    if (channel._wcoCounter > 0) {
+        channel._wcoCounter--;
     } else {
         switch (sys.state()) {
             case State::Homing:
@@ -548,20 +546,20 @@ void report_realtime_status(Channel& channel) {
             case State::Hold:
             case State::Jog:
             case State::SafetyDoor:
-                report_wco_counter = (REPORT_WCO_REFRESH_BUSY_COUNT - 1);  // Reset counter for slow refresh
+                channel._wcoCounter = (REPORT_WCO_REFRESH_BUSY_COUNT - 1);  // Reset counter for slow refresh
                 break;
             default:
-                report_wco_counter = (REPORT_WCO_REFRESH_IDLE_COUNT - 1);
+                channel._wcoCounter = (REPORT_WCO_REFRESH_IDLE_COUNT - 1);
                 break;
         }
-        if (report_ovr_counter == 0) {
-            report_ovr_counter = 1;  // Set override on next report.
+        if (channel._ovrCounter == 0) {
+            channel._ovrCounter = 1;  // Set override on next report.
         }
         msg << "|WCO:" << report_util_axis_values(get_wco()).c_str();
     }
 
-    if (report_ovr_counter > 0) {
-        report_ovr_counter--;
+    if (channel._ovrCounter > 0) {
+        channel._ovrCounter--;
     } else {
         switch (sys.state()) {
             case State::Homing:
@@ -569,10 +567,10 @@ void report_realtime_status(Channel& channel) {
             case State::Hold:
             case State::Jog:
             case State::SafetyDoor:
-                report_ovr_counter = (REPORT_OVR_REFRESH_BUSY_COUNT - 1);  // Reset counter for slow refresh
+                channel._ovrCounter = (REPORT_OVR_REFRESH_BUSY_COUNT - 1);  // Reset counter for slow refresh
                 break;
             default:
-                report_ovr_counter = (REPORT_OVR_REFRESH_IDLE_COUNT - 1);
+                channel._ovrCounter = (REPORT_OVR_REFRESH_IDLE_COUNT - 1);
                 break;
         }
 
