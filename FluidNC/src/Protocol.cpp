@@ -688,7 +688,7 @@ static void protocol_do_soft_restart() {
     if (!state_is(State::ConfigAlarm)) {
         if (spindle) {
             spindle->stop();
-            report_ovr_counter = 0;  // Set to report change immediately
+            gc_ovr_changed();
         }
         Stepper::reset();  // Clear stepper subsystem variables
     }
@@ -1180,7 +1180,6 @@ void protocol_do_cycle_stop() {
 }
 
 static void update_velocities() {
-    report_ovr_counter = 0;  // Set to report change immediately
     plan_update_velocity_profile_parameters();
 }
 
@@ -1189,7 +1188,7 @@ static void update_velocities() {
 static void protocol_do_late_reset() {
     // Kill spindle and coolant.
     spindle->stop();
-    report_ovr_counter = 0;  // Set to report change immediately
+    gc_ovr_changed();
     config->_coolant->stop();
 
     protocol_disable_steppers();
@@ -1246,7 +1245,7 @@ static void protocol_manage_spindle() {
         if (spindle_stop_ovr.bit.initiate) {
             if (gc_state.modal.spindle != SpindleState::Disable) {
                 spindle->spinDown();
-                report_ovr_counter           = 0;  // Set to report change immediately
+                gc_ovr_changed();
                 spindle_stop_ovr.value       = 0;
                 spindle_stop_ovr.bit.enabled = true;  // Set stop override state to enabled, if de-energized.
             } else {

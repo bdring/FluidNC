@@ -281,14 +281,6 @@ void Channel::autoReport() {
             ((motionState() || _report_when_idle) && (int32_t(xTaskGetTickCount()) - _nextReportTime) >= 0) ||
             (_lastJobActive != Job::active())) {
             _reportState = false;
-            if (_reportOvr) {
-                report_ovr_counter = 0;
-                _reportOvr         = false;
-            }
-            if (_reportWco) {
-                report_wco_counter = 0;
-                _reportWco         = false;
-            }
             _lastPinString = report_pin_string;
             _lastJobActive = Job::active();
 
