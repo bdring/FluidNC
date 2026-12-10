@@ -1,7 +1,17 @@
 #include "Driver/delay_usecs.h"
 
 #include <esp_attr.h>  // IRAM_ATTR
-#include <xtensa/core-macros.h>
+
+#if CONFIG_IDF_TARGET_ESP32P4
+// P4 is RISC-V; there's no XTHAL_GET_CCOUNT()/xtensa/core-macros.h.
+// esp_cpu_get_cycle_count() reads the RISC-V mcycle CSR and is available
+// (and portable) across targets, so it could replace XTHAL_GET_CCOUNT()
+// below entirely, but for now it's scoped to just P4 to avoid touching the
+// other (perf-sensitive, IRAM, ISR-called) targets' code path.
+#    include <esp_cpu.h>
+#else
+#    include <xtensa/core-macros.h>
+#endif
 
 #include <sdkconfig.h>
 
@@ -16,7 +26,11 @@ int esp_clk_cpu_freq(void) {
     // esp_clk_tree_src_get_freq_hz(SOC_CPU_CLK_SRC_XTAL, ESP_CLK_TREE_SRC_FREQ_PRECISION_APPROX, &cpu_freq_hz);
     // return cpu_freq_hz;
 
+#if CONFIG_IDF_TARGET_ESP32P4
+    return 360000000;  // TODO: read the board's actual configured CPU freq
+#else
     return 240000000;
+#endif
 }
 
 uint32_t ticks_per_us;
@@ -57,5 +71,9 @@ void IRAM_ATTR spinUntil(int32_t endTicks) {
 // and factored so it can be used in different ways.
 
 int32_t IRAM_ATTR getCpuTicks() {
+#if CONFIG_IDF_TARGET_ESP32P4
+    return esp_cpu_get_cycle_count();
+#else
     return XTHAL_GET_CCOUNT();
+#endif
 }

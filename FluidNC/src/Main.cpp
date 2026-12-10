@@ -22,6 +22,7 @@
 #    include "FluidPath.h"
 
 #    include "Driver/localfs.h"
+#    include "Driver/macrofs.h"
 
 #    include "ToolChangers/atc.h"
 
@@ -57,6 +58,11 @@ void setup() {
         if (localfs_mount()) {
             log_info("Local filesystem is " << LocalFS.prefix);
         }
+        // Macros only live inside LocalFS's preferences.json/macrocfg.json,
+        // so mounting /macros after localfs_mount() (rather than before)
+        // isn't strictly required -- it doesn't read those files until the
+        // first directory listing -- but keeps the ordering intuitive.
+        macrofs_mount();
 
         config->load();
 

@@ -4,6 +4,7 @@
 #include "FileStream.h"
 #include "SHA256.h"
 #include "Driver/watchdog.h"
+#include "Driver/macrofs.h"
 #include <freertos/FreeRTOS.h>
 #include <freertos/semphr.h>
 
@@ -64,6 +65,11 @@ static Error hashFile(const std::filesystem::path& ipath, std::string& str) {  /
 }
 
 void HashFS::report_change() {
+    // A macro-editing WebUI upload (preferences.json/macrocfg.json) is
+    // just an ordinary LocalFS write as far as HashFS is concerned --
+    // drop the cached macro list so /macros picks up the change on its
+    // next directory listing (see macrofs_invalidate()'s comment).
+    macrofs_invalidate();
     log_msg("Files changed");
 }
 
