@@ -102,8 +102,12 @@ protected:
     std::string _lastPinString    = "";
 
     bool       _reportState = true;
-    bool       _reportOvr   = true;
-    bool       _reportWco   = true;
+    // Pending requests to include Ov: / WCO: in this channel's next status
+    // report.  Set by any task via notifyOvr()/notifyWco(); cleared only by
+    // report_realtime_status() when it actually emits the field, so a
+    // notification can never be consumed without being reported.
+    std::atomic<bool> _reportOvr { true };
+    std::atomic<bool> _reportWco { true };
     CoordIndex _reportNgc   = CoordIndex::End;
 
     Cmd _last_rt_cmd = Cmd::None;
@@ -235,18 +239,17 @@ public:
 
     void notifyState() { _reportState = true; }
     // Force the next status report on this channel to include Ov: / WCO:.
-    // The counters are per channel so that one channel's report does not
-    // consume another channel's pending change notification.
-    void notifyOvr() {
-        _reportOvr  = true;
-        _ovrCounter = 0;
-    }
-    void notifyWco() {
-        _reportWco  = true;
-        _wcoCounter = 0;
-    }
+    // Safe to call from any task; the request is per channel, so one
+    // channel's report does not consume another channel's notification.
+    void notifyOvr() { _reportOvr.store(true); }
+    void notifyWco() { _reportWco.store(true); }
 
-    // Status reports until Ov: / WCO: are included again; 0 means the next one
+    // Called by report_realtime_status(); returns and clears a pending request.
+    bool takeOvrRequest() { return _reportOvr.exchange(false); }
+    bool takeWcoRequest() { return _reportWco.exchange(false); }
+
+    // Status reports until Ov: / WCO: are included again; 0 means the next one.
+    // Only touched by the task that emits this channel's status reports.
     uint_fast8_t _ovrCounter = 0;
     uint_fast8_t _wcoCounter = 0;
     void notifyNgc(CoordIndex coord) { _reportNgc = coord; }

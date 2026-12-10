@@ -537,7 +537,13 @@ void report_realtime_status(Channel& channel) {
         msg << "|Pn:" << report_pin_string;
     }
 
-    if (channel._wcoCounter > 0) {
+    // Take pending change notifications.  A forced field is always included
+    // in this report; it is never deferred, because with auto-reporting while
+    // idle there may be no further report to carry it.
+    bool forceWco = channel.takeWcoRequest();
+    bool forceOvr = channel.takeOvrRequest();
+
+    if (!forceWco && channel._wcoCounter > 0) {
         channel._wcoCounter--;
     } else {
         switch (sys.state()) {
@@ -552,13 +558,13 @@ void report_realtime_status(Channel& channel) {
                 channel._wcoCounter = (REPORT_WCO_REFRESH_IDLE_COUNT - 1);
                 break;
         }
-        if (channel._ovrCounter == 0) {
+        if (!forceOvr && channel._ovrCounter == 0) {
             channel._ovrCounter = 1;  // Set override on next report.
         }
         msg << "|WCO:" << report_util_axis_values(get_wco()).c_str();
     }
 
-    if (channel._ovrCounter > 0) {
+    if (!forceOvr && channel._ovrCounter > 0) {
         channel._ovrCounter--;
     } else {
         switch (sys.state()) {
