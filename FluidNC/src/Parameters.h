@@ -14,6 +14,8 @@ typedef uint32_t ngc_param_id_t;
 bool assign_param(const char* line, size_t& pos);
 bool read_number(const char* line, size_t& pos, float& value /*, bool in_expression = false*/);
 bool read_number(const std::string_view sv, float& value /*, bool in_expression = false*/);
+// True if value is within 0.0001 of a whole multiple of unit (LinuxCNC tolerance)
+bool near_multiple(float value, double unit);
 bool perform_assignments();
 bool named_param_exists(std::string& name);
 bool set_named_param(const char* name, float value);
