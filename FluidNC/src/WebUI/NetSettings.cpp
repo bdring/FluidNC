@@ -5,6 +5,7 @@
 #include "Module.h"
 #include "Config.h"
 #include "Machine/MachineConfig.h"
+#include "Driver/NVS.h"
 
 #include <WiFi.h>
 #if MAX_N_ETH
@@ -25,7 +26,25 @@ namespace WebUI {
         { "Ethernet", NetworkTypeEthernet },
     };
 
-    NetworkType networkType() { return _network_type ? NetworkType(_network_type->get()) : NetworkTypeWiFi; }
+    static constexpr NetworkType defaultNetworkType = NetworkTypeWiFi;
+    static constexpr const char* networkTypeName    = "network/type";
+
+    NetworkType networkType() {
+        if (_network_type) {
+            return NetworkType(_network_type->get());
+        }
+        // Before NetSettingsModule::init() creates the setting, read the
+        // stored value the same way EnumSetting::load() does.
+        int8_t stored;
+        if (nvs.get_i8(networkTypeName, &stored) || (stored != NetworkTypeWiFi && stored != NetworkTypeEthernet)) {
+            return defaultNetworkType;
+        }
+        return NetworkType(stored);
+    }
+
+    const char* hostname() {
+        return _hostname ? _hostname->get() : "fluidnc";
+    }
 
     bool networkEnabled() {
         switch (networkType()) {
@@ -88,7 +107,7 @@ namespace WebUI {
         NetSettingsModule(const char* name) : Module(name) {}
         void init() override {
             _hostname     = new HostnameSetting("Hostname", "ESP112", "Hostname", "fluidnc");
-            _network_type = new EnumSetting("Network type", WEBSET, WA, NULL, "network/type", NetworkTypeWiFi, &networkTypeOptions);
+            _network_type = new EnumSetting("Network type", WEBSET, WA, NULL, networkTypeName, defaultNetworkType, &networkTypeOptions);
         }
     };
 

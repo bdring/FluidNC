@@ -5,8 +5,15 @@
 #if USE_ARDUINO_I2C_DRIVER
 #    include <Wire.h>
 #    include "Driver/fluidnc_i2c.h"
+#    include "Driver/lcd_panel.h"
+#    include "Logging.h"
 
 bool i2c_master_init(objnum_t bus_number, pinnum_t sda_pin, pinnum_t scl_pin, uint32_t frequency) {
+    // The LCD panel drives I2C0 itself (esp32/esp32p4/display/i2c.cpp)
+    if (bus_number == 0 && lcd_panel_enabled && lcd_panel_enabled()) {
+        log_error("I2C0 is in use by the LCD panel");
+        return true;
+    }
     TwoWire& i2c = bus_number ? Wire1 : Wire;
     i2c.begin(int(sda_pin), int(scl_pin), frequency);
     return false;

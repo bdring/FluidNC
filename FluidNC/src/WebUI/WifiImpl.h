@@ -69,6 +69,12 @@ namespace WebUI {
 
         int32_t beginApListScan();
 
+        // WiFi co-processor (ESP-Hosted, on chips without a radio).  With a
+        // path, updateCoprocessor() sends that firmware image to it; with
+        // none, it reports the versions and where to get a matching image.
+        virtual bool  hasCoprocessor() const { return false; }
+        virtual Error updateCoprocessor(const char* path, Channel& out) { return Error::GcodeUnsupportedCommand; }
+
         virtual void initNTP() = 0;
 
         virtual void poll() = 0;

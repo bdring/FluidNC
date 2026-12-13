@@ -1,0 +1,8 @@
+# Name,   Type, SubType, Offset,  Size, Flags
+# TODO: initial-bring-up partition table, modeled on esp-idf's
+# partitions_singleapp.csv -- single factory app, no OTA, no littlefs/spiffs.
+# Simple on purpose: fewer moving parts while bringing up the P4 target.
+# Revisit once OTA and a filesystem are actually needed.
+nvs,      data, nvs,     0x9000,  0x6000,
+phy_init, data, phy,     0xf000,  0x1000,
+factory,  app,  factory, 0x10000, 0x200000,

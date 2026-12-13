@@ -11,7 +11,7 @@
 #include <esp_idf_version.h>
 
 #include <sdkconfig.h>
-#ifdef CONFIG_IDF_TARGET_ESP32S3
+#if defined(CONFIG_IDF_TARGET_ESP32S3) || defined(CONFIG_IDF_TARGET_ESP32P4)
 #    define HSPI_HOST SPI2_HOST
 #    define SPI2 GPSPI2
 #endif

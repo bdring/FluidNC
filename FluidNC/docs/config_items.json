@@ -11,7 +11,8 @@
   "phyTypes": [
    "w5500",
    "ksz8851",
-   "dm9051"
+   "dm9051",
+   "ip101"
   ],
   "pulseUsValues": [
    1,
@@ -683,43 +684,54 @@
    "type": "pin",
    "default": "NO_PIN",
    "pin_attributes": "output",
-   "description": "SPI chip-select pin for the Ethernet controller. The SPI bus itself (sck/mosi/miso) is the machine's shared spi: section, same as SDCard.\n"
+   "description": "SPI chip-select pin for the Ethernet controller. The SPI bus itself (sck/mosi/miso) is the machine's shared spi: section, same as SDCard. Ignored for RMII-attached PHYs (phy_type: ip101).\n"
   },
   "int_pin": {
    "type": "pin",
    "default": "NO_PIN",
    "pin_attributes": "input",
-   "description": "Optional interrupt pin. If not defined, the PHY is polled instead.\n"
+   "description": "Optional interrupt pin. If not defined, the PHY is polled instead. Ignored for RMII-attached PHYs (phy_type: ip101).\n"
   },
   "rst_pin": {
    "type": "pin",
    "default": "NO_PIN",
    "pin_attributes": "output",
-   "description": "Optional hardware reset pin for the PHY.\n"
+   "description": "Optional hardware reset pin (SPI-attached PHYs), or the PHY's reset/power pin (RMII-attached PHYs -- required there, not optional).\n"
+  },
+  "mdc_pin": {
+   "type": "pin",
+   "default": "NO_PIN",
+   "description": "RMII management bus clock pin. Required for RMII-attached PHYs (phy_type: ip101); unused for SPI-attached ones.\n"
+  },
+  "mdio_pin": {
+   "type": "pin",
+   "default": "NO_PIN",
+   "description": "RMII management bus data pin. Required for RMII-attached PHYs (phy_type: ip101); unused for SPI-attached ones.\n"
   },
   "phy_type": {
    "type": "enum",
    "values": [
     "w5500",
     "ksz8851",
-    "dm9051"
+    "dm9051",
+    "ip101"
    ],
    "default": "W5500",
-   "description": "Which SPI-attached Ethernet PHY chip is present. W5500 is the only one actually tested; KSZ8851/DM9051 use the same SPI+CS wiring and ETH.begin() call shape with a different chip-type constant, so they're offered too. RMII-attached PHYs (LAN8720 and similar) are a different wiring/API shape entirely and aren't supported by this section.\n"
+   "description": "Which Ethernet PHY chip is present. W5500 is the only SPI-attached one actually tested; KSZ8851/DM9051 use the same SPI+CS wiring and ETH.begin() call shape with a different chip-type constant, so they're offered too. ip101 is RMII-attached (the ESP32's own on-chip EMAC, e.g. on ESP32-P4) -- see mdc_pin/mdio_pin/rst_pin above.\n"
   },
   "phy_addr": {
    "type": "integer",
    "min": 0,
    "max": 31,
    "default": "1",
-   "description": "SPI/management address of the PHY chip.\n"
+   "description": "SPI/management address of the PHY chip. Ignored for RMII-attached PHYs (phy_type: ip101), which always auto-detect their MDIO address instead -- see the comment on EthPhy::init()'s RMII branch.\n"
   },
   "frequency_hz": {
    "type": "integer",
    "min": 1000000,
    "max": 80000000,
    "default": "20000000",
-   "description": "SPI clock speed used to talk to the Ethernet controller.\n"
+   "description": "SPI clock speed used to talk to the Ethernet controller. SPI-attached PHYs only.\n"
   }
  },
  "oled": {
