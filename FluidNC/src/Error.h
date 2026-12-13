@@ -97,6 +97,7 @@ enum class Error : uint8_t {
     ParameterAssignmentFailed    = 180,
     GcodeValueWordInvalid        = 181,
     GcodeNoSavedModalState       = 182,
+    GcodeBadComment              = 183,
 };
 
 const char* errorString(Error errorNumber);
