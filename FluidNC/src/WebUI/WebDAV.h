@@ -7,6 +7,7 @@
 
 struct RequestState {
     FileStream* outFile;
+    bool        blocked = false;
 };
 
 class WebDAV : public AsyncWebHandler {

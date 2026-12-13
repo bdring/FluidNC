@@ -22,6 +22,9 @@
 #endif
 
 #include "WebDAV.h"
+#include "Config.h"
+#include "System.h"
+#include "WebUIServer.h"
 #include "FsProbe.h"
 #include "FileStream.h"
 #include "HashFS.h"
@@ -31,8 +34,85 @@
 
 using namespace asyncsrv;
 
+namespace {
+    constexpr const char* PART_SUFFIX = ".webdav.part";
+
+    bool webdavBlocked() {
+        return WebUI::http_block_during_motion && WebUI::http_block_during_motion->get() &&
+               (inMotionState() || state_is(State::Hold));
+    }
+
+    FluidPath partPath(const FluidPath& target) {
+        FluidPath part(target);
+        part += PART_SUFFIX;
+        return part;
+    }
+
+    bool isPartFile(const stdfs::path& path) {
+        const std::string name = path.filename().string();
+        const std::string suffix(PART_SUFFIX);
+        return name.size() > suffix.size() && name.compare(name.size() - suffix.size(), suffix.size(), suffix) == 0;
+    }
+
+    stdfs::path partTarget(const stdfs::path& part) {
+        std::string name = part.filename().string();
+        name.resize(name.size() - std::string(PART_SUFFIX).size());
+        return part.parent_path() / name;
+    }
+
+    // Remove part files left by a reboot or power loss.  Use the volume prefix
+    // directly so an unmounted SD/USB volume is skipped instead of being
+    // mounted during WebUI startup.  Keep a part whose target is absent: it may
+    // be the only copy after a failed final rename.
+    void cleanupPartFiles(const Volume& volume) {
+        if (volume.prefix.empty()) {
+            return;
+        }
+        std::error_code ec;
+        stdfs::recursive_directory_iterator it { volume.prefix, stdfs::directory_options::skip_permission_denied, ec };
+        stdfs::recursive_directory_iterator end;
+        while (!ec && it != end) {
+            std::error_code type_ec;
+            if (it->is_regular_file(type_ec) && !type_ec && isPartFile(it->path())) {
+                std::error_code exists_ec;
+                if (stdfs::exists(partTarget(it->path()), exists_ec) && !exists_ec) {
+                    std::error_code remove_ec;
+                    stdfs::remove(it->path(), remove_ec);
+                }
+            }
+            it.increment(ec);
+        }
+    }
+
+    void cleanupUpload(AsyncWebServerRequest* request) {
+        auto state = static_cast<RequestState*>(request->_tempObject);
+        if (!state) {
+            return;
+        }
+        if (state->outFile) {
+            FluidPath fpath = state->outFile->fpath();  // The temporary part file
+            delete state->outFile;
+            state->outFile = nullptr;
+            // Do not touch the filesystem while motion is active.  The target
+            // file was never written, so only a part file can be left behind.
+            // The next PUT to this target removes it; the boot sweep also
+            // removes it when the target exists.
+            if (!webdavBlocked()) {
+                std::error_code ec;
+                stdfs::remove(fpath, ec);
+            }
+        }
+        delete state;
+        request->_tempObject = nullptr;
+    }
+}
+
 WebDAV::WebDAV(const std::string_view url, const Volume& volume, bool reject_metadata) :
-    _url(url), _volume(volume), _reject_metadata(reject_metadata) {}
+    _url(url), _volume(volume), _reject_metadata(reject_metadata) {
+    if (!webdavBlocked()) {
+        cleanupPartFiles(_volume);
+    }
+}
 
 bool WebDAV::canHandle(AsyncWebServerRequest* request) const {
     if (request->url().startsWith(_url.c_str())) {
@@ -353,16 +433,62 @@ bool WebDAV::rejectMacMetadata(AsyncWebServerRequest* request, stdfs::path& path
 }
 
 void WebDAV::handleRequest(AsyncWebServerRequest* request) {
+    if (webdavBlocked()) {
+        auto state   = static_cast<RequestState*>(request->_tempObject);
+        bool already = state && state->blocked;
+        cleanupUpload(request);
+        if (!already) {
+            request->send(503);
+        }
+        return;
+    }
+
     // Check if handleBody already did the work
     auto state = static_cast<RequestState*>(request->_tempObject);
     if (state) {
         if (state->outFile) {
-            // The file was already opened and written in handleBody so
-            // we are done.  We will handle PUT without body data below.
-            FluidPath fpath = state->outFile->fpath();  // Keeps the volume mounted for the rehash
+            // handleBody wrote to a temporary part file.  Close it and move it
+            // into place only now that the complete body has arrived.
+            FluidPath part = state->outFile->fpath();  // Keeps the volume mounted
             delete state->outFile;
-            HashFS::rehash_file(fpath, false);
-            request->send(201);  // Created
+            state->outFile = nullptr;
+
+            stdfs::path     path { request->url().substring(_url.length()).c_str() };
+            std::error_code ec;
+            FluidPath       fpath(path.string(), _volume, ec);
+            if (ec) {
+                stdfs::remove(part, ec);
+                request->send(500);
+            } else if (webdavBlocked()) {
+                // Motion started at the very end of the PUT.  Leave the part
+                // file for the next PUT or the boot sweep.
+                request->send(503);
+            } else {
+                bool existed  = stdfs::exists(fpath, ec);
+                bool keepPart = false;
+                stdfs::rename(part, fpath, ec);
+                if (ec && existed) {
+                    // FAT will not rename over an existing file.  Once the
+                    // target is removed, the part file is the only copy.
+                    std::error_code remove_ec;
+                    stdfs::remove(fpath, remove_ec);
+                    if (!remove_ec) {
+                        stdfs::rename(part, fpath, ec);
+                        keepPart = static_cast<bool>(ec);
+                    }
+                }
+                if (ec) {
+                    log_debug("Cannot rename " << part << " to " << fpath << ": " << ec.message());
+                    if (!keepPart) {
+                        std::error_code remove_ec;
+                        stdfs::remove(part, remove_ec);
+                    }
+                    request->send(500);
+                } else {
+                    HashFS::rehash_file(fpath, false);
+                    request->send(201);  // Created
+                }
+            }
         }
         // If state was non-null but state->outFile was null, handleBody
         // rejected the operation and already sent the response code.
@@ -469,6 +595,18 @@ void WebDAV::handleBody(AsyncWebServerRequest* request, unsigned char* data, siz
     // schema.  It might be useful to decode the schema to, for example, omit some reply fields,
     // but that doesn't appear to be necessary at the moment.
     if (request->method() == HTTP_PUT) {
+        if (webdavBlocked()) {
+            auto state = static_cast<RequestState*>(request->_tempObject);
+            if (state && state->blocked) {
+                return;
+            }
+            cleanupUpload(request);
+            state                = new RequestState { nullptr };
+            state->blocked       = true;
+            request->_tempObject = static_cast<void*>(state);
+            return request->send(503);
+        }
+
         auto state = static_cast<RequestState*>(request->_tempObject);
 
         if (index == 0 && state == nullptr) {
@@ -490,8 +628,10 @@ void WebDAV::handleBody(AsyncWebServerRequest* request, unsigned char* data, siz
                 return request->send(403);
             }
 
+            FluidPath part = partPath(fpath);
+
             if (total) {
-                auto avail = stdfs::space(fpath, ec).available;
+                auto avail = stdfs::space(part, ec).available;
                 avail -= 4096;  // Reserve a block for overhead
                 if (total > avail) {
                     log_debug("PUT " << total << " bytes will not fit in available space (" << avail << ")\n");
@@ -515,30 +655,32 @@ void WebDAV::handleBody(AsyncWebServerRequest* request, unsigned char* data, siz
                     break;
             }
 
+            // Remove a part file left by an interrupted upload of this target.
+            // This only runs when motion is not blocked.
+            std::error_code remove_ec;
+            stdfs::remove(part, remove_ec);
+
             // If we ever handle LOCK properly, we might need
             // to open for appending instead of recreating the
             // file if it already exists.
             try {
-                state->outFile = new FileStream(fpath, "w");
+                state->outFile = new FileStream(part, "w");
             } catch (const ErrorException& err) {
-                log_debug(fpath << " cannot be opened");
+                log_debug(part << " cannot be opened");
                 return request->send(500);
             }
         }
         if (state && state->outFile) {
             auto actual = state->outFile->write(data, len);
             if (actual != len) {
-                log_debug("WebDAV write failed.  Deleting file.");
+                log_debug("WebDAV write failed.  Deleting part file.");
+                FluidPath part = state->outFile->fpath();
                 delete state->outFile;  // Closes file
                 state->outFile = nullptr;
 
-                stdfs::path     path { request->url().substring(_url.length()).c_str() };
-                std::error_code ec;
-                FluidPath       fpath(path.string(), _volume, ec);
-
-                if (!ec) {
-                    stdfs::remove(fpath, ec);
-                    HashFS::delete_file(fpath, false);
+                if (!webdavBlocked()) {
+                    std::error_code ec;
+                    stdfs::remove(part, ec);
                 }
 
                 return request->send(507);  // Insufficient storage
@@ -631,6 +773,11 @@ void WebDAV::handlePropfind(const FluidPath& fpath, DavResource resource, AsyncW
 }
 
 void WebDAV::handleGet(const FluidPath& fpath, DavResource resource, AsyncWebServerRequest* request) {
+    if (webdavBlocked()) {
+        request->send(503);
+        return;
+    }
+
     // A collection has no content to GET.  Answer before opening it: some
     // platforms (e.g. POSIX) let fopen() open a directory, and FileStream
     // would only fail afterwards, on file_size().
@@ -668,6 +815,11 @@ void WebDAV::handleGet(const FluidPath& fpath, DavResource resource, AsyncWebSer
 
     AsyncWebServerResponse* response = request->beginResponse(
         getContentType(fpath.c_str()), file->size(), [file, request](uint8_t* buffer, size_t maxLen, size_t filled) mutable -> size_t {
+            if (webdavBlocked()) {
+                file = nullptr;
+                request->client()->close();
+                return 0;
+            }
             if (!file) {
                 request->client()->close();
                 return 0;  //RESPONSE_TRY_AGAIN; // This only works for ChunkedResponse
@@ -695,6 +847,10 @@ void WebDAV::handleGet(const FluidPath& fpath, DavResource resource, AsyncWebSer
 
 void WebDAV::handlePut(
     const FluidPath& fpath, DavResource resource, AsyncWebServerRequest* request, unsigned char* data, size_t len, size_t index, size_t total) {
+    if (webdavBlocked()) {
+        request->send(503);
+        return;
+    }
     if (resource == DavResource::DIR) {
         return;
     }

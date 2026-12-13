@@ -4,6 +4,7 @@
 #include "Module.h"
 
 #include "Logging.h"
+#include "System.h"  // inMotionState()
 #include <WiFi.h>
 #include "Driver/localfs.h"
 #include "WebUI/NetSettings.h"  // networkReady()
@@ -79,6 +80,9 @@ public:
 
     void poll() override {
 #ifndef DISABLE_ARDUINO_OTA
+        if (inMotionState()) {
+            return;
+        }
         ArduinoOTA.handle();
 #endif
     }
