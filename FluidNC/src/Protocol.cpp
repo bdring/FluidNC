@@ -66,6 +66,7 @@ static volatile bool rtSafetyDoor;
 volatile bool runLimitLoop;  // Interface to show_limits()
 
 static void protocol_exec_rt_suspend();
+static void protocol_do_safety_door();
 
 // Spindle stop override control states.
 struct SpindleStopBits {
@@ -712,6 +713,13 @@ static void protocol_do_soft_restart() {
     if (state_is(State::ConfigAlarm)) {
         report_error_message(Message::ConfigAlarmLock);
         return;
+    }
+
+    // The door input reports only changes, so a door that stayed open
+    // across the reset would go unnoticed.  Check its level here, before
+    // the after_reset macro can start anything.
+    if (state_is(State::Idle) && config->_control->safety_door_ajar()) {
+        protocol_do_safety_door();
     }
 
     if (state_is(State::Idle)) {
