@@ -49,8 +49,7 @@ namespace Kinematics {
                          float             center[3],
                          float             radius,
                          axis_t            caxes[3],
-                         bool              is_clockwise_arc,
-                         uint32_t          rotations);
+                         float             angular_travel);
 
         bool canHome(AxisMask axisMask);
         bool kinematics_homing(AxisMask axisMask);
@@ -92,8 +91,7 @@ namespace Kinematics {
                                  float             center[3],
                                  float             radius,
                                  axis_t            caxes[3],
-                                 bool              is_clockwise_arc,
-                                 uint32_t          rotations) {
+                                 float             angular_travel) {
             return false;
         }
 

@@ -195,14 +195,22 @@ void mc_arc(float*            target,
             uint32_t          rotations) {
     float center[3] = { position[axis_0] + offset[axis_0], position[axis_1] + offset[axis_1], 0 };
 
-    // The first two axes are the circle plane and the third is the orthogonal plane
-    axis_t caxes[3] = { axis_0, axis_1, axis_linear };
-    if (config->_kinematics->invalid_arc(target, pl_data, position, center, radius, caxes, is_clockwise_arc, rotations)) {
-        return;
-    }
-
     // Radius vector from center to current location
     float radii[2] = { -offset[axis_0], -offset[axis_1] };
+
+    // Signed angle from position to target around the center, including P rotations.
+    const float start[2]       = { position[axis_0], position[axis_1] };
+    const float end[2]         = { target[axis_0], target[axis_1] };
+    const float plane_off[2]   = { offset[axis_0], offset[axis_1] };
+    float       angular_travel = arc_angular_travel(start, end, plane_off, is_clockwise_arc, rotations, float(ARC_ANGULAR_TRAVEL_EPSILON));
+
+    // The limit check uses this same angle, so it cannot disagree with the motion
+    // below about whether the arc wraps around.
+    // The first two axes are the circle plane and the third is the orthogonal plane
+    axis_t caxes[3] = { axis_0, axis_1, axis_linear };
+    if (config->_kinematics->invalid_arc(target, pl_data, position, center, radius, caxes, angular_travel)) {
+        return;
+    }
 
     auto n_axis = Axes::_numberAxis;
 
@@ -210,12 +218,6 @@ void mc_arc(float*            target,
     for (size_t i = 0; i < n_axis; i++) {
         previous_position[i] = position[i];
     }
-
-    // Signed angle from position to target around the center, including P rotations.
-    const float start[2]       = { position[axis_0], position[axis_1] };
-    const float end[2]         = { target[axis_0], target[axis_1] };
-    const float plane_off[2]   = { offset[axis_0], offset[axis_1] };
-    float       angular_travel = arc_angular_travel(start, end, plane_off, is_clockwise_arc, rotations, float(ARC_ANGULAR_TRAVEL_EPSILON));
 
     // NOTE: Segment end points are on the arc, so no chord deviates from the arc by more than
     // arc_tolerance, but the chords lie inside the circle.  If a different arc segment fit
@@ -286,9 +288,8 @@ void mc_arc(float*            target,
             }
             pl_data->feed_rate = original_feedrate;  // This restores the feedrate kinematics may have altered
             mc_linear(position, pl_data, previous_position);
-            previous_position[axis_0]      = position[axis_0];
-            previous_position[axis_1]      = position[axis_1];
-            previous_position[axis_linear] = position[axis_linear];
+            // All axes, as the A/B/C axes also move with each segment
+            copyAxes(previous_position, position);
             // Bail mid-circle on system abort or alarm (e.g. a hard limit), so the
             // remaining segments are not planned into a buffer that will never run.
             // Runtime command check already performed by mc_linear.
@@ -399,7 +400,7 @@ GCUpdatePos mc_probe_cycle(float* target, plan_line_data_t* pl_data, bool away, 
             log_info("Probe offset applied:");
             coords[gc_state.modal.coord_select]->set(coord_data);  // save it
             copyAxes(gc_state.coord_system, coord_data);
-            report_wco_counter = 0;
+            allChannels.notifyWco();
         }
 
         return GCUpdatePos::System;  // Successful probe cycle.

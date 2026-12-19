@@ -66,6 +66,7 @@ static volatile bool rtSafetyDoor;
 volatile bool runLimitLoop;  // Interface to show_limits()
 
 static void protocol_exec_rt_suspend();
+static void protocol_do_safety_door();
 
 // Spindle stop override control states.
 struct SpindleStopBits {
@@ -688,7 +689,7 @@ static void protocol_do_soft_restart() {
     if (!state_is(State::ConfigAlarm)) {
         if (spindle) {
             spindle->stop();
-            report_ovr_counter = 0;  // Set to report change immediately
+            gc_ovr_changed();
         }
         Stepper::reset();  // Clear stepper subsystem variables
     }
@@ -712,6 +713,13 @@ static void protocol_do_soft_restart() {
     if (state_is(State::ConfigAlarm)) {
         report_error_message(Message::ConfigAlarmLock);
         return;
+    }
+
+    // The door input reports only changes, so a door that stayed open
+    // across the reset would go unnoticed.  Check its level here, before
+    // the after_reset macro can start anything.
+    if (state_is(State::Idle) && config->_control->safety_door_ajar()) {
+        protocol_do_safety_door();
     }
 
     if (state_is(State::Idle)) {
@@ -1180,7 +1188,6 @@ void protocol_do_cycle_stop() {
 }
 
 static void update_velocities() {
-    report_ovr_counter = 0;  // Set to report change immediately
     plan_update_velocity_profile_parameters();
 }
 
@@ -1189,7 +1196,7 @@ static void update_velocities() {
 static void protocol_do_late_reset() {
     // Kill spindle and coolant.
     spindle->stop();
-    report_ovr_counter = 0;  // Set to report change immediately
+    gc_ovr_changed();
     config->_coolant->stop();
 
     protocol_disable_steppers();
@@ -1246,7 +1253,7 @@ static void protocol_manage_spindle() {
         if (spindle_stop_ovr.bit.initiate) {
             if (gc_state.modal.spindle != SpindleState::Disable) {
                 spindle->spinDown();
-                report_ovr_counter           = 0;  // Set to report change immediately
+                gc_ovr_changed();
                 spindle_stop_ovr.value       = 0;
                 spindle_stop_ovr.bit.enabled = true;  // Set stop override state to enabled, if de-energized.
             } else {

@@ -7,7 +7,7 @@
 */
 
 #include "System.h"
-#include "Report.h"                 // report_ovr_counter
+#include "Report.h"
 #include "Config.h"                 // MAX_N_AXIS
 #include "Machine/MachineConfig.h"  // config
 #include "Stepping.h"               // config
@@ -35,8 +35,8 @@ void system_reset() {
     sys.set_r_override(RapidOverride::Default);                // Set to 100%
     sys.set_spindle_speed_ovr(SpindleSpeedOverride::Default);  // Set to 100%
     memset(probe_steps, 0, sizeof(probe_steps));               // Clear probe position.
-    report_ovr_counter = 0;
-    report_wco_counter = 0;
+    allChannels.notifyOvr();
+    allChannels.notifyWco();
 }
 
 // Individual axis versions
