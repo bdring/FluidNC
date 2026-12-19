@@ -15,6 +15,7 @@
 
 Volume SDVolume { "sd" };
 Volume LocalFS { "localfs" };
+Volume MacrosFS { "macros", "/macros" };
 
 namespace {
     SemaphoreHandle_t sd_lifecycle_lock = xSemaphoreCreateMutex();
@@ -154,6 +155,11 @@ const std::string FluidPath::canonPath(std::string_view filename, const Volume& 
         }
         if (string_util::equal_ignore_case(fsname, SDVolume.name)) {
             ret = SDVolume.prefix;
+            ret += tail;
+            return ret;
+        }
+        if (string_util::equal_ignore_case(fsname, MacrosFS.name)) {
+            ret = MacrosFS.prefix;
             ret += tail;
             return ret;
         }

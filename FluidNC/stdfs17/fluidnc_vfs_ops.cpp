@@ -16,6 +16,9 @@ bool isSD(const std::string_view mountpoint) {
 bool isLittleFS(const std::string_view mountpoint) {
     return mountpoint == "littlefs";
 }
+bool isMacros(const std::string_view mountpoint) {
+    return mountpoint == "macros";
+}
 // cppcheck-suppress unusedFunction
 bool fluidnc_vfs_stats(const std::string_view mountpoint, uint64_t& total, uint64_t& used) {
     if (isSD(mountpoint)) {
@@ -41,6 +44,8 @@ bool fluidnc_vfs_stats(const std::string_view mountpoint, uint64_t& total, uint6
         if (esp_littlefs_info(littlefs_label, &stotal, &sused)) {
             return false;
         }
+    } else if (isMacros(mountpoint)) {
+        stotal = sused = 0;
     } else {
         return false;
     }
