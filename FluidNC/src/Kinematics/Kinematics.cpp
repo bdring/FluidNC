@@ -26,10 +26,9 @@ namespace Kinematics {
                                  float             center[3],
                                  float             radius,
                                  axis_t            caxes[3],
-                                 bool              is_clockwise_arc,
-                                 uint32_t          rotations) {
+                                 float             angular_travel) {
         Assert(_system != nullptr, no_system);
-        return _system->invalid_arc(target, pl_data, position, center, radius, caxes, is_clockwise_arc, rotations);
+        return _system->invalid_arc(target, pl_data, position, center, radius, caxes, angular_travel);
     }
 
     bool Kinematics::cartesian_to_motors(float* target, plan_line_data_t* pl_data, float* position) {
