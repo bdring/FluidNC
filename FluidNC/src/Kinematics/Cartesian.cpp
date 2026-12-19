@@ -97,6 +97,18 @@ namespace Kinematics {
                 e[1] = target[caxes[1]] - center[1];
             }
 
+            // When start and end are in the same quadrant, the arc either moves a
+            // little counterclockwise from s to e, or wraps almost a full circle.
+            // Comparing a single coordinate cannot tell them apart near the edge of
+            // a quadrant, where that coordinate barely changes; a short arc with
+            // equal X values on the left side of a large circle was taken as a full
+            // circle (issue 1978).  The cross product gives the sine of the CCW
+            // angle from s to e, which works in every quadrant.  The threshold
+            // matches the full-circle test in mc_arc() so both agree.
+            float cross = s[0] * e[1] - s[1] * e[0];
+            float norms = sqrtf((s[0] * s[0] + s[1] * s[1]) * (e[0] * e[0] + e[1] * e[1]));
+            bool  wraps = cross <= float(ARC_ANGULAR_TRAVEL_EPSILON) * norms;
+
             // The following decision tree determines whether the arc crosses
             // the horizontal and vertical axes of the circular plane in the
             // positive and negative half planes.  There are ways to express
@@ -109,7 +121,7 @@ namespace Kinematics {
                 if (e[0] > 0) {                  // End in quadrant 0 - X+ Y+
                     if (s[1] >= 0) {             // Start in upper half plane
                         if (s[0] > 0) {          // Start in quadrant 0 - X+ Y+
-                            if (s[0] <= e[0]) {  // wraparound
+                            if (wraps) {  // wraparound
                                 p[0] = p[1] = m[0] = m[1] = true;
                             }
                         } else {  // Start in quadrant 1 - X- Y+
@@ -127,7 +139,7 @@ namespace Kinematics {
                         if (s[0] > 0) {  // Start in quadrant 0 - X+ Y+
                             p[1] = true;
                         } else {                 // Start in quadrant 1 - X- Y+
-                            if (s[0] <= e[0]) {  // wraparound
+                            if (wraps) {  // wraparound
                                 p[0] = p[1] = m[0] = m[1] = true;
                             }
                         }
@@ -149,7 +161,7 @@ namespace Kinematics {
                         }
                     } else {                     // Start in lower half plane
                         if (s[0] > 0) {          // Start in quadrant 3 - X+ Y-
-                            if (s[0] >= e[0]) {  // wraparound
+                            if (wraps) {  // wraparound
                                 p[0] = p[1] = m[0] = m[1] = true;
                             }
                         } else {  // Start in quadrant 2 - X- Y-
@@ -167,7 +179,7 @@ namespace Kinematics {
                         if (s[0] > 0) {  // Start in quadrant 3 - X+ Y-
                             p[0] = p[1] = m[0] = true;
                         } else {                 // Start in quadrant 2 - X- Y-
-                            if (s[0] >= e[0]) {  // wraparound
+                            if (wraps) {  // wraparound
                                 p[0] = p[1] = m[0] = m[1] = true;
                             }
                         }
