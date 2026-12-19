@@ -31,8 +31,7 @@ namespace Kinematics {
                                  float             center[3],
                                  float             radius,
                                  axis_t            caxes[3],
-                                 bool              is_clockwise_arc,
-                                 uint32_t          rotations) override;
+                                 float             angular_travel) override;
 
         virtual bool cartesian_to_motors(float* target, plan_line_data_t* pl_data, float* position) override;
         virtual void init() override;

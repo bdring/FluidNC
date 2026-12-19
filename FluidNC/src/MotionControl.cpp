@@ -195,22 +195,9 @@ void mc_arc(float*            target,
             uint32_t          rotations) {
     float center[3] = { position[axis_0] + offset[axis_0], position[axis_1] + offset[axis_1], 0 };
 
-    // The first two axes are the circle plane and the third is the orthogonal plane
-    axis_t caxes[3] = { axis_0, axis_1, axis_linear };
-    if (config->_kinematics->invalid_arc(target, pl_data, position, center, radius, caxes, is_clockwise_arc, rotations)) {
-        return;
-    }
-
     // Radius vector from center to current location
     float radii[2] = { -offset[axis_0], -offset[axis_1] };
     float rt[2]    = { target[axis_0] - center[0], target[axis_1] - center[1] };
-
-    auto n_axis = Axes::_numberAxis;
-
-    float previous_position[MAX_N_AXIS] = { 0.0f };
-    for (size_t i = 0; i < n_axis; i++) {
-        previous_position[i] = position[i];
-    }
 
     // CCW angle between position and target from circle center. Only one atan2() trig computation required.
     float angular_travel = atan2f(radii[0] * rt[1] - radii[1] * rt[0], radii[0] * rt[0] + radii[1] * rt[1]);
@@ -231,6 +218,21 @@ void mc_arc(float*            target,
         if (rotations > 1) {
             angular_travel += (rotations - 1) * 2 * float(M_PI);
         }
+    }
+
+    // The limit check uses this same angle, so it cannot disagree with the motion
+    // below about whether the arc wraps around.
+    // The first two axes are the circle plane and the third is the orthogonal plane
+    axis_t caxes[3] = { axis_0, axis_1, axis_linear };
+    if (config->_kinematics->invalid_arc(target, pl_data, position, center, radius, caxes, angular_travel)) {
+        return;
+    }
+
+    auto n_axis = Axes::_numberAxis;
+
+    float previous_position[MAX_N_AXIS] = { 0.0f };
+    for (size_t i = 0; i < n_axis; i++) {
+        previous_position[i] = position[i];
     }
 
     // NOTE: Segment end points are on the arc, so no chord deviates from the arc by more than

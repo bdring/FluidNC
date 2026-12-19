@@ -47,8 +47,7 @@ namespace Kinematics {
                                  float             center[3],
                                  float             radius,
                                  axis_t            caxes[3],
-                                 bool              is_clockwise_arc,
-                                 uint32_t          rotations) override;
+                                 float             angular_travel) override;
 
         bool canHome(AxisMask axisMask) override;
 
