@@ -156,7 +156,8 @@ namespace Kinematics {
         // Z axis is the same in both coord systems, so it does not undergo conversion
         float xydist = vector_distance(target, position, 2);  // Only compute distance for both axes. X and Y
         // Segment our G1 and G0 moves based on yaml file. If we choose a small enough _segment_length we can hide the nonlinearity
-        uint32_t segment_count = xydist / _segment_length;
+        // Round up so that no segment is longer than _segment_length
+        uint32_t segment_count = ceilf(xydist / _segment_length);
         if (segment_count < 1) {  // Make sure there is at least one segment, even if there is no movement
             // We need to do this to make sure other things like S and M codes get updated properly by
             // the planner even if there is no movement??
