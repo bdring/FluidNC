@@ -18,6 +18,10 @@
 // matching link-time stub definitions (the real ones live in System.cpp,
 // far too ESP32-specific to link into a host test).
 #include "State.h"
+#include "EnumItem.h"
+
+// Named by UartChannel.h, which tests reach through MachineConfig.h
+extern const EnumItem messageLevels2[];
 
 class Channel;
 
