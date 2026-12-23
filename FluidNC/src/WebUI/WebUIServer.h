@@ -81,9 +81,10 @@ namespace WebUI {
         static AsyncWebSocket*            _socket_server;
 
         static uint16_t     _port;
-        static UploadStatus _upload_status;
-        static FileStream*  _uploadFile;
-        static std::string  _uploadPath;  // Store upload directory path for listing
+        static UploadStatus           _upload_status;
+        static FileStream*            _uploadFile;
+        static AsyncWebServerRequest* _rejectedUpload;
+        static std::string            _uploadPath;  // Store upload directory path for listing
         // How many bytes the current upload may write, and how many it has.
         // Enforced on every chunk, because the size the client declares is
         // optional and is not checked against what it actually sends.
@@ -151,6 +152,7 @@ namespace WebUI {
         static void uploadStop();
         static void discardUploadFile();
         static void uploadCheck(AsyncWebServerRequest* request);
+        static bool rejectMotionUpload(AsyncWebServerRequest* request);
 
         static bool isAllowedInMotion(String cmd);
         static void synchronousCommand(
