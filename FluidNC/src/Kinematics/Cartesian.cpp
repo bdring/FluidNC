@@ -37,8 +37,7 @@ namespace Kinematics {
                                 float             center[3],
                                 float             radius,
                                 axis_t            caxes[3],
-                                bool              is_clockwise_arc,
-                                uint32_t          rotations) {
+                                float             angular_travel) {
         pl_data->limits_checked = true;
 
         auto axes = config->_axes;
@@ -68,7 +67,11 @@ namespace Kinematics {
         bool p[2] = { false, false };
         bool m[2] = { false, false };
 
-        if (rotations > 1) {
+        // angular_travel is the signed total angle that mc_arc() will sweep: negative
+        // for clockwise, and including any extra turns from the P word.  Taking it
+        // from mc_arc() rather than recomputing it here guarantees that the limit
+        // check and the motion agree on whether an arc goes all the way around.
+        if (fabsf(angular_travel) >= 2 * float(M_PI)) {
             // The arc does at least a full circle around the center before arriving at
             // the target position, so we need to check all axis crossings.
             p[0] = p[1] = m[0] = m[1] = true;
@@ -85,7 +88,7 @@ namespace Kinematics {
             // Depending on the arc direction, set the arc start and end points relative
             // to the arc center.  Afterwards, end is always counterclockwise relative to
             // start, thus simplifying the following decision tree.
-            if (is_clockwise_arc) {
+            if (angular_travel < 0) {  // Clockwise
                 s[0] = target[caxes[0]] - center[0];
                 s[1] = target[caxes[1]] - center[1];
                 e[0] = position[caxes[0]] - center[0];
@@ -96,6 +99,14 @@ namespace Kinematics {
                 e[0] = target[caxes[0]] - center[0];
                 e[1] = target[caxes[1]] - center[1];
             }
+
+            // When start and end are in the same quadrant, the arc either moves less
+            // than a quarter turn or wraps almost a full circle.  The endpoints cannot
+            // tell those apart reliably: near the edge of a quadrant one coordinate
+            // barely changes (issue 1978), and an arc that is almost exactly a full
+            // circle can round either way.  mc_arc() has already decided, so use its
+            // angle; anything over half a turn within one quadrant is a wraparound.
+            bool wraps = fabsf(angular_travel) > float(M_PI);
 
             // The following decision tree determines whether the arc crosses
             // the horizontal and vertical axes of the circular plane in the
@@ -109,7 +120,7 @@ namespace Kinematics {
                 if (e[0] > 0) {                  // End in quadrant 0 - X+ Y+
                     if (s[1] >= 0) {             // Start in upper half plane
                         if (s[0] > 0) {          // Start in quadrant 0 - X+ Y+
-                            if (s[0] <= e[0]) {  // wraparound
+                            if (wraps) {  // wraparound
                                 p[0] = p[1] = m[0] = m[1] = true;
                             }
                         } else {  // Start in quadrant 1 - X- Y+
@@ -127,7 +138,7 @@ namespace Kinematics {
                         if (s[0] > 0) {  // Start in quadrant 0 - X+ Y+
                             p[1] = true;
                         } else {                 // Start in quadrant 1 - X- Y+
-                            if (s[0] <= e[0]) {  // wraparound
+                            if (wraps) {  // wraparound
                                 p[0] = p[1] = m[0] = m[1] = true;
                             }
                         }
@@ -149,7 +160,7 @@ namespace Kinematics {
                         }
                     } else {                     // Start in lower half plane
                         if (s[0] > 0) {          // Start in quadrant 3 - X+ Y-
-                            if (s[0] >= e[0]) {  // wraparound
+                            if (wraps) {  // wraparound
                                 p[0] = p[1] = m[0] = m[1] = true;
                             }
                         } else {  // Start in quadrant 2 - X- Y-
@@ -167,7 +178,7 @@ namespace Kinematics {
                         if (s[0] > 0) {  // Start in quadrant 3 - X+ Y-
                             p[0] = p[1] = m[0] = true;
                         } else {                 // Start in quadrant 2 - X- Y-
-                            if (s[0] >= e[0]) {  // wraparound
+                            if (wraps) {  // wraparound
                                 p[0] = p[1] = m[0] = m[1] = true;
                             }
                         }

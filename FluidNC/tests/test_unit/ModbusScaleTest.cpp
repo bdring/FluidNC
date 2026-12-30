@@ -23,6 +23,12 @@ TEST(ModbusScale, MultiplyDivide) {
     EXPECT_EQ(scaled(24000, "/60"), 400u);
 }
 
+// NowForever registers are in units of 0.01 Hz, so 40000 is 400 Hz or 24000 RPM
+TEST(ModbusScale, CentiHertzRegister) {
+    EXPECT_EQ(scaled(40000, "*60/100"), 24000u);
+    EXPECT_EQ(scaled(24000, "*100/60"), 40000u);
+}
+
 TEST(ModbusScale, Percent) {
     EXPECT_EQ(scaled(12000, "%"), 50u);
     EXPECT_EQ(scaled(24000, "%*100"), 10000u);

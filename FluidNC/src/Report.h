@@ -44,8 +44,6 @@ enum class Message : uint8_t {
 
 typedef uint_fast8_t Counter;  // Report interval
 
-extern Counter report_ovr_counter;
-extern Counter report_wco_counter;
 
 //function to notify
 void notify(const char* title, const char* msg);

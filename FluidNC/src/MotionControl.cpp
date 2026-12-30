@@ -195,42 +195,28 @@ void mc_arc(float*            target,
             uint32_t          rotations) {
     float center[3] = { position[axis_0] + offset[axis_0], position[axis_1] + offset[axis_1], 0 };
 
-    // The first two axes are the circle plane and the third is the orthogonal plane
-    axis_t caxes[3] = { axis_0, axis_1, axis_linear };
-    if (config->_kinematics->invalid_arc(target, pl_data, position, center, radius, caxes, is_clockwise_arc, rotations)) {
-        return;
-    }
-
     // Radius vector from center to current location
     float radii[2] = { -offset[axis_0], -offset[axis_1] };
-    float rt[2]    = { target[axis_0] - center[0], target[axis_1] - center[1] };
+
+    // Signed angle from position to target around the center, including P rotations.
+    const float start[2]       = { position[axis_0], position[axis_1] };
+    const float end[2]         = { target[axis_0], target[axis_1] };
+    const float plane_off[2]   = { offset[axis_0], offset[axis_1] };
+    float       angular_travel = arc_angular_travel(start, end, plane_off, is_clockwise_arc, rotations, float(ARC_ANGULAR_TRAVEL_EPSILON));
+
+    // The limit check uses this same angle, so it cannot disagree with the motion
+    // below about whether the arc wraps around.
+    // The first two axes are the circle plane and the third is the orthogonal plane
+    axis_t caxes[3] = { axis_0, axis_1, axis_linear };
+    if (config->_kinematics->invalid_arc(target, pl_data, position, center, radius, caxes, angular_travel)) {
+        return;
+    }
 
     auto n_axis = Axes::_numberAxis;
 
     float previous_position[MAX_N_AXIS] = { 0.0f };
     for (size_t i = 0; i < n_axis; i++) {
         previous_position[i] = position[i];
-    }
-
-    // CCW angle between position and target from circle center. Only one atan2() trig computation required.
-    float angular_travel = atan2f(radii[0] * rt[1] - radii[1] * rt[0], radii[0] * rt[0] + radii[1] * rt[1]);
-    if (is_clockwise_arc) {  // Correct atan2 output per direction
-        if (angular_travel >= -ARC_ANGULAR_TRAVEL_EPSILON) {
-            angular_travel -= 2 * float(M_PI);
-        }
-        // See https://linuxcnc.org/docs/2.6/html/gcode/gcode.html#sec:G2-G3-Arc
-        // The P word specifies the number of extra rotations.  Missing P, P0 or P1
-        // is just the programmed arc.  Pn adds n-1 rotations
-        if (rotations > 1) {
-            angular_travel -= (rotations - 1) * 2 * float(M_PI);
-        }
-    } else {
-        if (angular_travel <= ARC_ANGULAR_TRAVEL_EPSILON) {
-            angular_travel += 2 * float(M_PI);
-        }
-        if (rotations > 1) {
-            angular_travel += (rotations - 1) * 2 * float(M_PI);
-        }
     }
 
     // NOTE: Segment end points are on the arc, so no chord deviates from the arc by more than
@@ -414,7 +400,7 @@ GCUpdatePos mc_probe_cycle(float* target, plan_line_data_t* pl_data, bool away, 
             log_info("Probe offset applied:");
             coords[gc_state.modal.coord_select]->set(coord_data);  // save it
             copyAxes(gc_state.coord_system, coord_data);
-            report_wco_counter = 0;
+            allChannels.notifyWco();
         }
 
         return GCUpdatePos::System;  // Successful probe cycle.
