@@ -14,7 +14,7 @@
      Features which could be added afterwards:
 
      Soft start to prevent unnecessary current spikes on the spindle power
-     supply. The spindleDelay function seems to be a way to delay the
+     supply. The startDelay function seems to be a way to delay the
      application from using a spindle which has not accelerated yet. A similar
      feature could be added completing or replacing that functionality for
      this spindle type, or for all spindles.

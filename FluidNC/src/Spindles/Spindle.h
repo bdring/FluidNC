@@ -54,7 +54,14 @@ namespace Spindles {
 
         static void switchSpindle(uint32_t new_tool, SpindleList spindles, Spindle*& spindle, bool& stop_spindle, bool& new_spindle);
 
-        void         spindleDelay(SpindleState state, SpindleSpeed speed);
+        // setState() commands a change and returns without waiting for the
+        // spindle to get there.  Until it does, waiting() is true and Protocol
+        // holds off motion.  protocol_exec_rt_system() calls poll_wait() to
+        // find out when the wait is over.
+        enum class WaitStatus : uint8_t { Ready, Waiting, Failed };
+        bool               waiting() const { return _waiting; }
+        virtual WaitStatus poll_wait();
+
         virtual void init() = 0;  // not in constructor because this also gets called when $$ settings change
         virtual void init_atc();
         std::string  atc_info() { return _atc_info; };
@@ -199,6 +206,15 @@ namespace Spindles {
 
     protected:
         tool_t _current_tool = 0;
+
+        // Starts a wait based on spinup_ms and spindown_ms
+        void startDelay(SpindleState state, SpindleSpeed speed);
+
+        bool _waiting = false;
+
+    private:
+        uint32_t _wait_start_ms = 0;
+        uint32_t _wait_ms       = 0;
     };
 
     using SpindleFactory = Configuration::GenericFactory<Spindle>;

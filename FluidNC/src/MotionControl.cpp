@@ -328,7 +328,8 @@ GCUpdatePos mc_probe_cycle(float* target, plan_line_data_t* pl_data, bool away, 
     }
     // Finish all queued commands and empty planner buffer before starting probe cycle.
     protocol_buffer_synchronize();
-    if (sys.abort()) {
+    // The loop below treats Idle as the end of the motion, so the start cannot be deferred.
+    if (!protocol_wait_spindle()) {
         return GCUpdatePos::None;  // Return if system reset has been issued.
     }
 

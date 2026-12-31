@@ -82,11 +82,16 @@ union SpindleStop {
 
 static SpindleStop spindle_stop_ovr;
 
+// Set when a cycle start had motion to run but the spindle had not reached its
+// commanded state.  The cycle start is repeated when the spindle is ready.
+static bool cycle_start_deferred = false;
+
 void protocol_reset() {
     probing                = false;
     soft_limit             = false;
     rtSafetyDoor           = false;
     spindle_stop_ovr.value = 0;
+    cycle_start_deferred   = false;
 }
 
 static int32_t idleEndTime = 0;
@@ -635,6 +640,9 @@ void protocol_buffer_synchronize() {
 // when one of these conditions exist respectively: There are no more blocks sent (i.e. streaming// is finished, single commands), a command that needs to wait for the motions in the buffer to
 // execute calls a buffer sync, or the planner buffer is full and ready to go.
 void protocol_auto_cycle_start() {
+    if (cycle_start_deferred) {
+        return;  // Will start when the spindle is ready
+    }
     if (plan_get_current_block() != NULL && !state_is(State::Cycle) && !state_is(State::Hold)) {  // Check if there are any blocks in the buffer.
         protocol_send_event(&cycleStartEvent);                                                    // If so, execute them
     }
@@ -656,6 +664,31 @@ void protocol_execute_realtime() {
     if (sys.suspend().value) {
         protocol_exec_rt_suspend();
     }
+}
+
+bool protocol_wait_spindle() {
+    while (spindle->waiting()) {
+        protocol_execute_realtime();
+        if (sys.abort() || state_is(State::Alarm) || state_is(State::Critical)) {
+            return false;
+        }
+        delay_ms(1);
+    }
+    return !sys.abort();
+}
+
+bool protocol_wait_spindle_suspended(bool for_restore) {
+    while (spindle->waiting()) {
+        protocol_exec_rt_system();
+        if (sys.abort() || state_is(State::Alarm) || state_is(State::Critical)) {
+            return false;
+        }
+        if (for_restore && sys.suspend().bit.restartRetract) {
+            return false;
+        }
+        delay_ms(1);
+    }
+    return !sys.abort();
 }
 
 static void protocol_run_startup_lines() {
@@ -806,6 +839,7 @@ static void protocol_cancel_jogging() {
 }
 
 static void protocol_hold_complete() {
+    cycle_start_deferred     = false;
     auto suspend             = sys.suspend();
     suspend.value            = 0;
     suspend.bit.holdComplete = true;
@@ -892,6 +926,7 @@ static void protocol_do_feedhold() {
         default:
             break;
     }
+    cycle_start_deferred = false;
     set_state(State::Hold);
 }
 
@@ -955,7 +990,8 @@ static void protocol_do_safety_door() {
     }
     if (!sys.suspend().bit.jogCancel) {
         // If jogging, leave the safety door event pending until the jog cancel completes
-        rtSafetyDoor = false;
+        rtSafetyDoor         = false;
+        cycle_start_deferred = false;
         set_state(State::SafetyDoor);
     }
     // NOTE: This flag doesn't change when the door closes, unlike sys.state. Ensures any parking motions
@@ -999,6 +1035,7 @@ static void protocol_do_sleep() {
         default:
             break;
     }
+    cycle_start_deferred = false;
     set_state(State::Sleep);
 }
 
@@ -1007,9 +1044,24 @@ void protocol_cancel_disable_steppers() {
     idleEndTime = 0;
 }
 
+// Returns true if motion must not start yet because of the spindle
+static bool defer_cycle_start() {
+    if (!spindle->waiting()) {
+        return false;
+    }
+    if (!cycle_start_deferred) {
+        log_info("Motion is waiting for the spindle");
+        cycle_start_deferred = true;
+    }
+    return true;
+}
+
 static void protocol_do_initiate_cycle() {
     // log_debug("protocol_do_initiate_cycle " << state_name());
     // Start cycle only if queued motions exist in planner buffer and the motion is not canceled.
+    if (plan_get_current_block() && !sys.suspend().bit.motionCancel && defer_cycle_start()) {
+        return;
+    }
     sys.step_control = {};  // Restore step control to normal operation
     plan_block_t* pb;
     if ((pb = plan_get_current_block()) && !sys.suspend().bit.motionCancel) {
@@ -1028,6 +1080,9 @@ static void protocol_do_initiate_cycle() {
 }
 static void protocol_initiate_homing_cycle() {
     // log_debug("protocol_initiate_homing_cycle " << state_name());
+    if (defer_cycle_start()) {
+        return;
+    }
     sys.step_control = {};  // Restore step control to normal operation
     auto suspend     = sys.suspend();
     suspend.value    = 0;  // Break suspend state.
@@ -1194,7 +1249,8 @@ static void update_velocities() {
 // This is the final phase of the shutdown activity for a reset
 // The stuff herein is not necessarily safe to do in an ISR.
 static void protocol_do_late_reset() {
-    // Kill spindle and coolant.
+    // Kill spindle and coolant.  This does not wait for the spindle to stop, but
+    // motion stays blocked until it has.
     spindle->stop();
     gc_ovr_changed();
     config->_coolant->stop();
@@ -1219,12 +1275,40 @@ static void protocol_do_late_reset() {
     unwind_cause = "Reset";
 }
 
+static void protocol_poll_spindle() {
+    // setup() can get here before there is a spindle
+    if (spindle && spindle->waiting()) {
+        switch (spindle->poll_wait()) {
+            case Spindles::Spindle::WaitStatus::Waiting:
+                return;
+            case Spindles::Spindle::WaitStatus::Ready:
+                break;
+            case Spindles::Spindle::WaitStatus::Failed:
+                cycle_start_deferred = false;
+                // The alarm can stop the spindle again, and that can fail too.
+                // Do not alarm repeatedly.
+                if (!(state_is(State::Alarm) || state_is(State::Critical) || state_is(State::ConfigAlarm))) {
+                    if (inMotionState() || sys.step_control.executeHold || sys.step_control.executeSysMotion) {
+                        Stepper::reset();
+                    }
+                    protocol_do_alarm((void*)ExecAlarm::SpindleControl);
+                }
+                return;
+        }
+    }
+    if (cycle_start_deferred) {
+        cycle_start_deferred = false;
+        protocol_do_cycle_start();
+    }
+}
+
 void protocol_exec_rt_system() {
     if (rtSafetyDoor) {
         protocol_do_safety_door();
     }
 
     protocol_handle_events();
+    protocol_poll_spindle();
 
     // Reload step segment buffer
     switch (sys.state()) {
@@ -1246,6 +1330,9 @@ void protocol_exec_rt_system() {
 }
 
 static void protocol_manage_spindle() {
+    if (spindle->waiting()) {
+        return;  // Let the previous change finish first
+    }
     // Feed hold manager. Controls spindle stop override states.
     // NOTE: Hold ensured as completed by condition check at the beginning of suspend routine.
     if (spindle_stop_ovr.value) {
@@ -1331,6 +1418,7 @@ static void protocol_exec_rt_suspend() {
                         report_feedback_message(Message::SleepMode);
                         // Spindle and coolant should already be stopped, but do it again just to be sure.
                         spindle->spinDown();
+                        protocol_wait_spindle_suspended(false);
                         config->_coolant->off();
                         gc_ovr_changed();
                         Stepper::go_idle();  // Stop stepping and maybe disable steppers
@@ -1349,7 +1437,7 @@ static void protocol_exec_rt_suspend() {
                         sys.set_suspend(suspend);
                     }
                     if (sys.suspend().bit.initiateRestore) {
-                        config->_parking->unpark(sys.suspend().bit.restartRetract);
+                        config->_parking->unpark();
 
                         if (!sys.suspend().bit.restartRetract && state_is(State::SafetyDoor) && !sys.suspend().bit.safetyDoorAjar) {
                             set_state(State::Idle);

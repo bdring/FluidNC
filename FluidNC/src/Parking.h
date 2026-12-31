@@ -48,7 +48,7 @@ public:
     void restore_coolant();  // Restores coolant state upon resume
 
     void park(bool restart);
-    void unpark(bool restart);
+    void unpark();
 
     // Configuration handlers.
     void group(Configuration::HandlerBase& handler) override;

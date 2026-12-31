@@ -24,9 +24,15 @@ namespace Spindles {
 
         VFD::VFDProtocol* detail_ = nullptr;
 
-        int32_t  _current_dev_speed   = -1;
-        uint32_t _last_speed          = 0;
-        Percent  _last_override_value = 100;  // no override is 100 percent
+        int32_t  _current_dev_speed = -1;
+        uint32_t _last_speed        = 0;
+
+        // For waiting until the VFD reports the commanded speed
+        uint32_t _target_dev_speed = 0;
+        uint32_t _last_report_ms   = 0;
+        uint32_t _last_change_ms   = 0;
+
+        bool at_target_speed() const;
 
         void set_mode(SpindleState mode, bool critical);
 
@@ -54,6 +60,7 @@ namespace Spindles {
         void init() override;
         void config_message() override;
         void setState(SpindleState state, SpindleSpeed speed) override;
+        WaitStatus poll_wait() override;
         void setSpeedfromISR(uint32_t dev_speed) override;
         IsrSpeedFn isr_speed_fn() override;
 
