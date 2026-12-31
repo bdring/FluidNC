@@ -27,6 +27,10 @@
 #include "Driver/Console.h"
 #include "lineedit.h"
 
+#ifdef FLUIDNC_LCD_DISPLAY
+#    include "ui/LCDChannel.h"
+#endif
+
 // write() runs on the FluidNC background thread (its own pthread/Worker),
 // where `self` is that worker's own global object, not the page's window --
 // plain EM_JS/EM_ASM there would silently write to the wrong `self` and
@@ -60,6 +64,10 @@ public:
     void init() override {
         _lineedit = new Lineedit(this, _line, Channel::maxLine - 1);
         allChannels.registration(this);
+
+#ifdef FLUIDNC_LCD_DISPLAY
+        lcdChannel.init();
+#endif
     }
     void flushRx() override {
         std::lock_guard<std::mutex> lock(_rx_mutex);

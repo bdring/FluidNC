@@ -73,22 +73,31 @@ static void rmt_enable_module() {
 // set_step_pin() later.
 static uint32_t init_step_pin(pinnum_t step_pin, bool step_inverted) {
     static uint32_t next_chan = 0;
-    // Each RMT-stepped motor needs its own TX channel (8 on ESP32, 4 on S3)
+    // Each RMT-stepped motor needs its own TX channel (8 on ESP32, 4 on S3/P4)
     Assert(next_chan < RMT_TX_CHANNELS, "Out of RMT channels for step pins");
     uint32_t chan = next_chan++;
 
     rmt_enable_module();
 
-    // APB (80 MHz) is always running on ESP32 and ESP32-S3.  The source is
+    // The channel clock must be 4 MHz, so durations are in units of 0.25 us.
+    // ESP32 and ESP32-S3: APB (80 MHz, always running) / 20.  The source is
     // per channel on ESP32 and per group on ESP32-S3, so set it each time.
+    // ESP32-P4 has no APB source; XTAL (40 MHz) / 10 is always running,
+    // unlike PLL_F80M, which needs a clock-tree reference to stay on.
+#if CONFIG_IDF_TARGET_ESP32P4
+    constexpr rmt_clock_source_t clk_src = RMT_CLK_SRC_XTAL;
+    constexpr uint32_t           clk_div = 10;
+#else
+    constexpr rmt_clock_source_t clk_src = RMT_CLK_SRC_APB;
+    constexpr uint32_t           clk_div = 20;
+#endif
     PERIPH_RCC_ATOMIC() {
-        rmt_ll_set_group_clock_src(&RMT, chan, RMT_CLK_SRC_APB, 1, 0, 0);
+        rmt_ll_set_group_clock_src(&RMT, chan, clk_src, 1, 0, 0);
         rmt_ll_enable_group_clock(&RMT, true);
     }
 
-    // 80 MHz APB / 20 = 4 MHz, so durations are in units of 0.25 us
     bool idle_level = step_inverted;
-    rmt_ll_tx_set_channel_clock_div(&RMT, chan, 20);
+    rmt_ll_tx_set_channel_clock_div(&RMT, chan, clk_div);
     // The two items fit in one block, so each channel uses only its own block
     rmt_ll_tx_set_mem_blocks(&RMT, chan, 1);
     rmt_ll_tx_reset_pointer(&RMT, chan);
@@ -129,12 +138,14 @@ static void IRAM_ATTR set_step_pin(pinnum_t pin, bool level) {
     RMT.conf_ch[pin].conf1.mem_rd_rst = 1;
     RMT.conf_ch[pin].conf1.mem_rd_rst = 0;
     RMT.conf_ch[pin].conf1.tx_start   = 1;
-#elif CONFIG_IDF_TARGET_ESP32S3
+#elif CONFIG_IDF_TARGET_ESP32S3 || CONFIG_IDF_TARGET_ESP32P4
     RMT.chnconf0[pin].mem_rd_rst_chn  = 1;
     RMT.chnconf0[pin].mem_rd_rst_chn  = 0;
     // Latch the channel configuration, as rmt_ll_tx_start() does
     RMT.chnconf0[pin].conf_update_chn = 1;
     RMT.chnconf0[pin].tx_start_chn    = 1;
+#else
+#    error "set_step_pin() needs this target's RMT start sequence"
 #endif
 }
 

@@ -7,6 +7,7 @@
 
 #pragma once
 
+#include "Config.h"
 #include "Settings.h"
 #include <string>
 
@@ -20,7 +21,12 @@ namespace WebUI {
     };
 
     extern EnumSetting* _network_type;
-    NetworkType         networkType();
+
+    // The selected interface.  Valid from settings_init() on, including
+    // during config load, before the $network/type setting object exists:
+    // board pin reservations (esp32/esp32p4/GPIOCapabilities.cpp) depend on
+    // it.  Weak for the same reason as networkReady() below.
+    NetworkType networkType() __attribute__((weak));
 
     // True if the currently-selected network interface ($network/type) is
     // turned on, regardless of link/IP state. Services like TelnetServer
@@ -54,4 +60,26 @@ namespace WebUI {
         Error setStringValue(std::string_view s) override;
     };
     extern HostnameSetting* _hostname;
+
+#if MAX_N_ETH
+    // Defined in EthConfig.cpp. Declared here (rather than only defined
+    // there) so webServerIp() in WifiConfig.cpp can use it -- the ESP800/
+    // WebSocketIP and ESP111/System-IP responses are handled by whichever
+    // of WifiConfig/EthConfig actually got compiled in for the "wifi"-
+    // shaped WebUI build (see the header comment on EthConfig.cpp), and
+    // need to report the *active* interface's IP regardless of which one
+    // that is.
+    std::string ethIp();
+#endif
+
+    // Safe accessor for _hostname->get(): falls back to the same literal
+    // default HostnameSetting itself would use ("fluidnc") if
+    // NetSettingsModule::init() hasn't run yet. In principle it always has
+    // by the time WifiConfig/EthConfig use this (see the init_priority
+    // ordering comment above), but that ordering was observed not to hold
+    // on an ESP32-P4 build -- StartEth() dereferenced a still-null
+    // _hostname and crashed. Root cause (why init_priority-based ordering
+    // didn't hold there) is still open; this makes the dependency
+    // non-fatal regardless of it.
+    const char* hostname();
 }

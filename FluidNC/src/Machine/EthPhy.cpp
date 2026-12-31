@@ -15,6 +15,7 @@ namespace Machine {
         { EthPhy::W5500, "w5500" },
         { EthPhy::KSZ8851, "ksz8851" },
         { EthPhy::DM9051, "dm9051" },
+        { EthPhy::IP101, "ip101" },
         EnumItem(EthPhy::W5500),
     };
 
@@ -24,6 +25,10 @@ namespace Machine {
                 return ETH_PHY_KSZ8851;
             case EthPhy::DM9051:
                 return ETH_PHY_DM9051;
+#if CONFIG_ETH_USE_ESP32_EMAC
+            case EthPhy::IP101:
+                return ETH_PHY_TLK110;  // ETH_PHY_IP101 is #define'd to this in ETH.h
+#endif
             case EthPhy::W5500:
             default:
                 return ETH_PHY_W5500;
@@ -31,6 +36,16 @@ namespace Machine {
     }
 
     void EthPhy::validate() {
+        if (isRmii(_phy_type)) {
+            Assert(_mdc.defined(), "Ethernet mdc_pin must be configured");
+            Assert(_mdio.defined(), "Ethernet mdio_pin must be configured");
+            // Not strictly required by ETH.begin()'s RMII overload (it accepts
+            // power == -1 and just skips managing that pin), but every RMII
+            // board we support so far wires a real PHY reset line, and skipping
+            // it tends to leave the PHY in an unreliable state, so require it.
+            Assert(_rst.defined(), "Ethernet rst_pin must be configured for phy_type: ip101");
+            return;
+        }
         // config->_spi->defined() cannot be checked here: SPIBus::defined()
         // only becomes true once SPIBus::init() actually runs the hardware
         // init, which happens later in the startup sequence than validate().
@@ -40,7 +55,65 @@ namespace Machine {
 
     void EthPhy::afterParse() {}
 
+    // RMII-attached PHYs (the ESP32's own on-chip EMAC) go through a
+    // completely different ETH.begin() overload than the SPI-attached ones:
+    // no SPI bus/cs/int at all, and the RMII data bus pins (TXD0/1, RXD0/1,
+    // CRS_DV, TX_EN, REF_CLK) aren't parameters -- Arduino-ESP32 bakes them
+    // in per-target via its ETH_RMII_* defaults (see ETH.h), which happen to
+    // already match the Waveshare ESP32-P4-ETH's wiring on ESP32-P4. Only
+    // MDC/MDIO/reset are actually configurable here.
+    //
+    // Guarded by CONFIG_ETH_USE_ESP32_EMAC (only classic ESP32 and ESP32-P4
+    // have an on-chip EMAC at all -- e.g. S3 doesn't -- and the types/enum
+    // values this touches, like EMAC_CLK_EXT_IN and ETH_PHY_TLK110, don't
+    // exist in ETH.h's API surface on chips without it) so this stays
+    // buildable on every chip even though phy_type: ip101 will only ever be
+    // reachable on ones that actually have the hardware for it.
+#if CONFIG_ETH_USE_ESP32_EMAC
+    static bool initRmii(const EthPhy& phy) {
+        log_info("Ethernet PHY " << EthPhy::phyTypes[phy._phy_type].name << " mdc_pin:" << phy._mdc.name()
+                                 << " mdio_pin:" << phy._mdio.name() << " rst_pin:" << phy._rst.name());
+
+        Pin&   mdcPin  = const_cast<Pin&>(phy._mdc);
+        Pin&   mdioPin = const_cast<Pin&>(phy._mdio);
+        Pin&   rstPin  = const_cast<Pin&>(phy._rst);
+        mdcPin.setAttr(Pin::Attr::Output);
+        mdioPin.setAttr(Pin::Attr::Output);
+        rstPin.setAttr(Pin::Attr::Output);
+        pinnum_t mdc  = mdcPin.getNative(Pin::Capabilities::Output | Pin::Capabilities::Native);
+        pinnum_t mdio = mdioPin.getNative(Pin::Capabilities::Output | Pin::Capabilities::Native);
+        pinnum_t rst  = rstPin.getNative(Pin::Capabilities::Output | Pin::Capabilities::Native);
+
+        // ESP32-P4's on-chip EMAC's RMII REF_CLK pin is an input here (this
+        // board's PHY generates 50MHz from its own crystal and drives it into
+        // the MAC), matching CONFIG_IDF_TARGET_ESP32P4's own EMAC_CLK_EXT_IN
+        // default in esp_eth_mac_esp.h -- there's no "internal" alternative to
+        // choose between on P4 the way there is on classic ESP32 (which can
+        // optionally source the clock itself), so this isn't a config choice.
+        return ETH.begin(
+            arduinoPhyType(phy._phy_type), ESP_ETH_PHY_ADDR_AUTO, int(mdc), int(mdio), int(rst), EMAC_CLK_EXT_IN);
+    }
+#endif  // CONFIG_ETH_USE_ESP32_EMAC
+
     bool EthPhy::init() {
+        if (isRmii(_phy_type)) {
+#if CONFIG_ETH_USE_ESP32_EMAC
+            if (!_mdc.defined() || !_mdio.defined() || !_rst.defined()) {
+                log_debug("Ethernet not configured (mdc_pin/mdio_pin/rst_pin required for phy_type: ip101)");
+                return false;
+            }
+            if (!initRmii(*this)) {
+                log_error("Ethernet PHY init failed");
+                return false;
+            }
+            config_ok = true;
+            return true;
+#else
+            log_error("Ethernet phy_type: ip101 (RMII) is not supported on this chip -- it has no on-chip EMAC");
+            return false;
+#endif
+        }
+
         if (!_cs.defined()) {
             log_debug("Ethernet not configured (no cs_pin)");
             return false;

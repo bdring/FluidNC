@@ -1,0 +1,11 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "wasm-demo",
+      "runtimeExecutable": "bash",
+      "runtimeArgs": ["-c", "cd FluidNC/wasm/demo && exec python3 serve.py 8767"],
+      "port": 8767
+    }
+  ]
+}

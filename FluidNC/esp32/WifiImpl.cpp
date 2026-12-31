@@ -14,6 +14,12 @@
 #    include <esp_ota_ops.h>
 #    include <esp_idf_version.h>
 #    include <cstring>
+#    ifdef CONFIG_ESP_WIFI_REMOTE_ENABLED
+#        include <esp32-hal-hosted.h>
+#        include <memory>
+#        include "../src/FileStream.h"
+#        include "Driver/watchdog.h"  // feed_watchdog(), WatchdogSuspend
+#    endif
 
 #    if ESP_IDF_VERSION_MAJOR >= 5
 #        include <esp_wifi.h>
@@ -86,6 +92,28 @@ namespace WebUI {
                 log_debug_to(Console, "WiFi event: " << (int)event);
                 break;
         }
+    }
+
+    // On chips without a WiFi radio (ESP32-P4), WiFi runs on a co-processor
+    // over ESP-Hosted, which WiFi.mode() starts.  Report it once, so a
+    // co-processor with no or mismatched firmware is visible at boot.
+    static void logWifiCoprocessor() {
+#    ifdef CONFIG_ESP_WIFI_REMOTE_ENABLED
+        static bool logged = false;
+        if (logged) {
+            return;
+        }
+        logged = true;
+        if (!hostedIsInitialized()) {
+            log_error("WiFi co-processor not responding");
+            return;
+        }
+        uint32_t hmaj, hmin, hpat, smaj, smin, spat;
+        hostedGetHostVersion(&hmaj, &hmin, &hpat);
+        hostedGetSlaveVersion(&smaj, &smin, &spat);
+        log_info("WiFi co-processor " << hostedGetSlaveTargetName() << " fw " << smaj << "." << smin << "." << spat << ", host " << hmaj
+                                      << "." << hmin << "." << hpat);
+#    endif
     }
 
     class Esp32WifiImpl : public WifiImpl {
@@ -307,8 +335,93 @@ namespace WebUI {
 #    endif
         }
 
+#    ifdef CONFIG_ESP_WIFI_REMOTE_ENABLED
+        bool hasCoprocessor() const override { return true; }
+
+        // Send a co-processor firmware image from a file to the co-processor
+        // over the SDIO link, as Arduino's ESP_HostedOTA does after its
+        // download.  The controller does not download the image itself: an
+        // HTTPS session needs more internal RAM than is free with WiFi up.
+        // The co-processor runs the new image after it is reset, i.e. when
+        // FluidNC restarts.
+        Error updateCoprocessor(const char* path, Channel& out) override {
+            if (!hostedIsInitialized()) {
+                log_error_to(out, "WiFi co-processor not responding");
+                return Error::UploadFailed;
+            }
+            if (!path || !*path) {
+                bool     stale = hostedHasUpdate();  // also refreshes the co-processor version
+                uint32_t hmaj, hmin, hpat, smaj, smin, spat;
+                hostedGetHostVersion(&hmaj, &hmin, &hpat);
+                hostedGetSlaveVersion(&smaj, &smin, &spat);
+                log_info_to(out, "WiFi co-processor fw " << smaj << "." << smin << "." << spat << ", host " << hmaj << "." << hmin << "." << hpat);
+                log_info_to(out, (stale ? "Update image: " : "Matching image: ") << hostedGetUpdateURL());
+                return Error::Ok;
+            }
+
+            std::unique_ptr<FileStream> file;
+            try {
+                file.reset(new FileStream(path, "r", SDVolume));
+            } catch (...) {
+                log_error_to(out, "Cannot open " << path);
+                return Error::FsFailedOpenFile;
+            }
+            size_t size = file->size();
+            if (size == 0) {
+                log_error_to(out, path << " is empty");
+                return Error::FsFailedRead;
+            }
+
+            if (!hostedBeginUpdate()) {
+                log_error_to(out, "Co-processor update begin failed");
+                return Error::UploadFailed;
+            }
+            constexpr size_t           chunk = 2048;
+            std::unique_ptr<uint8_t[]> buf(new uint8_t[chunk]);
+            int                        last_pct = 0;
+            for (size_t done = 0; done < size;) {
+                int got = file->read(buf.get(), std::min(chunk, size - done));
+                if (got <= 0) {
+                    log_error_to(out, "Read failed at " << done);
+                    return Error::FsFailedRead;
+                }
+                if (!hostedWriteUpdate(buf.get(), got)) {
+                    log_error_to(out, "Co-processor update write failed at " << done);
+                    return Error::UploadFailed;
+                }
+                done += got;
+                feed_watchdog();
+                int pct = int((uint64_t(done) * 100) / size);
+                if (pct / 25 != last_pct / 25) {
+                    log_info_to(out, "Co-processor update " << pct << "%");
+                    last_pct = pct;
+                }
+            }
+            file.reset();
+
+            // Ending verifies the image on the co-processor, and activating
+            // reboots it; firmware older than 2.6 does not answer the
+            // activate request, so that waits out the RPC timeout.  Neither
+            // can feed the watchdog.
+            {
+                WatchdogSuspend ws;
+                if (!hostedEndUpdate()) {
+                    log_error_to(out, "Co-processor update end failed");
+                    return Error::UploadFailed;
+                }
+                if (!hostedActivateUpdate()) {
+                    log_error_to(out, "Co-processor update activate failed");
+                    return Error::UploadFailed;
+                }
+            }
+            log_info_to(out, "WiFi co-processor updated; restart to use it");
+            return Error::Ok;
+        }
+#    endif
+
         void prepareStartSta(int staMinSecurity, bool fastScan, const char* apCountry) override {
             (void)apCountry;
+            logWifiCoprocessor();
             WiFi.enableAP(false);
             WiFi.setMinSecurity(static_cast<wifi_auth_mode_t>(staMinSecurity));
             WiFi.setScanMethod(fastScan ? WIFI_FAST_SCAN : WIFI_ALL_CHANNEL_SCAN);
@@ -333,6 +446,7 @@ namespace WebUI {
         }
 
         void prepareStartAp(const char* apCountry) override {
+            logWifiCoprocessor();
             WiFi.enableSTA(false);
             if (apCountry && ESP_OK != esp_wifi_set_country_code(apCountry, true)) {
                 log_error("failed to set Wifi regulatory domain to " << apCountry);
