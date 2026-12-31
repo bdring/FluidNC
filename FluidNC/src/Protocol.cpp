@@ -812,6 +812,15 @@ static void protocol_hold_complete() {
     sys.set_suspend(suspend);
 }
 
+// Discard all planned jogs and sync positions to where the machine stopped.
+static void protocol_flush_jogs() {
+    sys.step_control = {};
+    plan_reset();
+    Stepper::reset();
+    gc_sync_position();
+    plan_sync_position();
+}
+
 void protocol_do_motion_cancel() {
     // log_debug("protocol_do_motion_cancel " << state_name());
     // Execute and flag a motion cancel with deceleration and return to idle. Used primarily by probing cycle
@@ -826,9 +835,18 @@ void protocol_do_motion_cancel() {
         case State::CheckMode:
             return;  // Do not set motionCancel
 
-        case State::Idle:
-            protocol_hold_complete();
-            break;
+        case State::Idle: {
+            // A jog can finish between the receipt of a jog cancel and this
+            // event.  Setting suspend bits here would trap
+            // protocol_exec_rt_suspend() since no cycle stop will clear them.
+            // Another jog may already be planned, so discard it lest it start.
+            plan_block_t* pb = plan_get_current_block();
+            if (pb && pb->is_jog) {
+                mc_cancel_jog();
+                protocol_flush_jogs();
+            }
+            return;  // Do not set motionCancel
+        }
 
         case State::Cycle:
             protocol_start_holding();
@@ -1159,11 +1177,7 @@ void protocol_do_cycle_stop() {
             // Motion complete. Includes CYCLE/JOG/HOMING states and jog cancel/motion cancel/soft limit events.
             // NOTE: Motion and jog cancel both immediately return to idle after the hold completes.
             if (sys.suspend().bit.jogCancel) {  // For jog cancel, flush buffers and sync positions.
-                sys.step_control = {};
-                plan_reset();
-                Stepper::reset();
-                gc_sync_position();
-                plan_sync_position();
+                protocol_flush_jogs();
             }
             if (sys.suspend().bit.safetyDoorAjar) {  // Only occurs when safety door opens during jog.
                 auto suspend             = sys.suspend();
