@@ -1209,7 +1209,7 @@ static void protocol_do_late_reset() {
 
     // Kill whatever job is on the stack right here, synchronously, instead of
     // only setting unwind_cause for polling_loop (a separate task) to notice
-    // and act on later. restartEvent - queued by our caller right after this
+    // and act on later. The restart - requested by our caller right after this
     // - runs after_reset via Job::nest() on this same task; if that raced
     // ahead of polling_loop's abort, the freshly nested after_reset job would
     // still find the old job on the stack and inherit the abort meant for it
@@ -1474,6 +1474,12 @@ static void protocol_do_fault_pin(void* arg) {
     ControlPin* pin = (ControlPin*)arg;
     log_info("Stopped by " << pin->legend());
 }
+// A soft reset requests the restart with this flag instead of an event.  Stopping
+// the spindle can block for seconds while inputs keep filling event_queue, and a
+// dropped restart leaves the planned motion in place to be auto-started.
+// Only the protocol task touches it.
+static bool restart_pending = false;
+
 void protocol_do_rt_reset() {
     if (state_is(State::Homing)) {
         Machine::Homing::fail(ExecAlarm::HomingFailReset);
@@ -1496,7 +1502,7 @@ void protocol_do_rt_reset() {
         set_state(State::Idle);
     }
     protocol_do_late_reset();
-    protocol_send_event(&restartEvent);
+    restart_pending = true;
 }
 
 void protocol_do_pin_active(void* vpInputPin) {
@@ -1567,6 +1573,11 @@ void protocol_handle_events() {
     while (xQueueReceive(event_queue, &item, 0)) {
         item.event->run(item.arg);
         feed_watchdog();
+    }
+    // After the queue is drained, so events queued before the reset run first.
+    if (restart_pending) {
+        restart_pending = false;
+        protocol_do_soft_restart();
     }
 }
 void send_alarm(ExecAlarm alarm) {
