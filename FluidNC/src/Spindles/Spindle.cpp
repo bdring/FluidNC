@@ -6,7 +6,8 @@
 */
 #include "Spindle.h"
 
-#include "System.h"  //sys.spindle_speed_ovr
+#include "System.h"    // sys.spindle_speed_ovr
+#include "Protocol.h"  // protocol_wait_spindle
 
 Spindles::Spindle* spindle = nullptr;
 
@@ -44,6 +45,9 @@ namespace Spindles {
             if (spindle != nullptr) {
                 spindle->stop();      // stop the current spindle
                 stop_spindle = true;  // used to stop the next spindle
+                if (!protocol_wait_spindle()) {
+                    return;  // Reset or alarm; the caller must check
+                }
             }
             if (candidate != spindle) {  // we are changing spindles
                 gc_state.selected_tool = new_tool;
@@ -207,7 +211,17 @@ namespace Spindles {
         // log_debug("rpm " << speed << " speed " << dev_speed); // This will spew quite a bit of data on your output
         return dev_speed;
     }
-    void Spindle::spindleDelay(SpindleState state, SpindleSpeed speed) {
+    Spindle::WaitStatus Spindle::poll_wait() {
+        if (_waiting && (get_ms() - _wait_start_ms) >= _wait_ms) {
+            _waiting = false;
+        }
+        return _waiting ? WaitStatus::Waiting : WaitStatus::Ready;
+    }
+
+    void Spindle::startDelay(SpindleState state, SpindleSpeed speed) {
+        if (_waiting && state == _current_state && speed == _current_speed) {
+            return;  // Already on the way there; do not cut the wait short
+        }
         uint32_t up = 0, down = 0;
         switch (state) {
             case SpindleState::Unknown:
@@ -270,17 +284,20 @@ namespace Spindles {
                 }
                 break;
         }
-        int32_t dwell = 0;
+        uint32_t delay = 0;
         if (down) {
-            dwell = (down < maxSpeed() ? _spindown_ms * down / maxSpeed() : _spindown_ms);
-            log_debug("Spin down delay ms:" << dwell);
-            dwell_ms((uint32_t)dwell, DwellMode::SysSuspend);
+            uint32_t down_ms = (down < maxSpeed() ? _spindown_ms * down / maxSpeed() : _spindown_ms);
+            log_debug("Spin down delay ms:" << down_ms);
+            delay += down_ms;
         }
         if (up) {
-            dwell = (up < maxSpeed() ? _spinup_ms * up / maxSpeed() : _spinup_ms);
-            log_debug("Spin up delay ms:" << dwell);
-            dwell_ms((uint32_t)dwell, DwellMode::SysSuspend);
+            uint32_t up_ms = (up < maxSpeed() ? _spinup_ms * up / maxSpeed() : _spinup_ms);
+            log_debug("Spin up delay ms:" << up_ms);
+            delay += up_ms;
         }
+        _wait_start_ms = get_ms();
+        _wait_ms       = delay;
+        _waiting       = delay != 0;
 
         _current_state = state;
         _current_speed = speed;

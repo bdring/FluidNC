@@ -86,7 +86,7 @@ namespace Spindles {
         }
 
         set_enable(state != SpindleState::Disable);
-        spindleDelay(state, speed);
+        startDelay(state, speed);
     }
 
     // prints the startup message of the spindle config

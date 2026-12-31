@@ -41,6 +41,15 @@ void protocol_auto_cycle_start();
 // Block until all buffered steps are executed
 void protocol_buffer_synchronize();
 
+// Block until the spindle has reached the commanded state, while handling realtime
+// commands.  Returns false if a reset or alarm ended the wait.
+// Use this from GCode execution.  Event handlers must never wait.
+bool protocol_wait_spindle();
+
+// The same for use inside the suspend loop.  It does not nest another suspend.
+// If for_restore is true, it also returns false if the safety door reopens.
+bool protocol_wait_spindle_suspended(bool for_restore);
+
 // Disables the stepper motors or schedules it to happen
 void protocol_disable_steppers();
 void protocol_cancel_disable_steppers();

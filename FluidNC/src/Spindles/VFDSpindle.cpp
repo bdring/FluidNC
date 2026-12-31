@@ -25,7 +25,6 @@
 #include "Protocol.h"  // rtAlarm
 #include "Report.h"    // hex message
 #include "Configuration/HandlerType.h"
-#include "Driver/watchdog.h"  // feed_watchdog()
 
 #include <freertos/task.h>
 #include <freertos/queue.h>
@@ -98,7 +97,6 @@ namespace Spindles {
     }
 
     void VFDSpindle::set_mode(SpindleState mode, bool critical) {
-        _last_override_value = sys.spindle_speed_ovr();  // sync these on mode changes
         if (VFD::VFDProtocol::vfd_cmd_queue) {
             VFD::VFDProtocol::VFDaction action;
             action.action   = VFD::VFDProtocol::actionSetMode;
@@ -130,63 +128,73 @@ namespace Spindles {
             setSpeed(dev_speed);
         }
 
-        if (_current_state != state) {
+        bool mode_changed = _current_state != state;
+        if (mode_changed) {
             log_debug("set_mode " << int(state));
             set_mode(state, critical);  // critical if we are in a job
             _current_state = state;
         }
 
         if (!detail_->use_speed_feedback()) {
-            spindleDelay(state, speed);
+            startDelay(state, speed);
             return;
         }
 
-        _syncing = true;  // poll for speed
-
-        auto minSpeedAllowed = dev_speed > _slop ? (dev_speed - _slop) : 0;
-        auto maxSpeedAllowed = dev_speed + _slop;
-
+        _current_speed = speed;
+        // M5 keeps the last speed setting, but the spindle still stops
+        _target_dev_speed = state == SpindleState::Disable ? 0 : dev_speed;
         if (_debug > 1) {
-            log_info("Syncing to " << int(dev_speed));
+            log_info("Syncing to " << int(_target_dev_speed));
         }
 
-        uint32_t   prev_sync_speed   = _sync_dev_speed;
-        TickType_t last_change_ticks = xTaskGetTickCount();
+        // The last reported speed is trustworthy only if nothing is changing
+        if (!_syncing && !mode_changed && at_target_speed()) {
+            _waiting = false;
+            return;
+        }
+        if (VFD::VFDProtocol::vfd_speed_queue) {
+            xQueueReset(VFD::VFDProtocol::vfd_speed_queue);  // Discard old reports
+        }
+        _last_report_ms = _last_change_ms = get_ms();
+        _waiting                          = true;
+        _syncing                          = true;  // poll for speed
+    }
 
-        while ((_last_override_value == sys.spindle_speed_ovr()) &&  // skip if the override changes
-               (_sync_dev_speed < minSpeedAllowed || _sync_dev_speed > maxSpeedAllowed)) {
-            if (sys.abort()) {
-                _syncing = false;
-                return;
-            }
-            // This runs on the protocol task, which is subscribed to the task
-            // watchdog, and a spinup that keeps making progress can hold us here
-            // well past the TWDT timeout.  Each wait below is bounded at 3 s,
-            // under the 5 s timeout, so feeding once per pass is enough.
-            feed_watchdog();
-            if (!xQueueReceive(VFD::VFDProtocol::vfd_speed_queue, &_sync_dev_speed, 3000)) {
-                mc_critical(ExecAlarm::SpindleControl);
-                log_error(name() << ": spindle did not reach device units " << dev_speed << ". Reported value is " << _sync_dev_speed);
-                _syncing = false;
-                return;
-            }
+    bool VFDSpindle::at_target_speed() const {
+        uint32_t min_speed = _target_dev_speed > _slop ? (_target_dev_speed - _slop) : 0;
+        return _sync_dev_speed >= min_speed && _sync_dev_speed <= _target_dev_speed + _slop;
+    }
 
-            if (_sync_dev_speed == prev_sync_speed) {
-                if ((xTaskGetTickCount() - last_change_ticks) >= pdMS_TO_TICKS(3000)) {
-                    break;  // speed has not changed for 3 seconds; give up waiting
+    Spindle::WaitStatus VFDSpindle::poll_wait() {
+        const uint32_t timeout_ms = 3000;
+
+        if (!_syncing) {
+            return Spindle::poll_wait();
+        }
+
+        uint32_t dev_speed;
+        while (VFD::VFDProtocol::vfd_speed_queue && xQueueReceive(VFD::VFDProtocol::vfd_speed_queue, &dev_speed, 0)) {
+            uint32_t now    = get_ms();
+            _last_report_ms = now;
+            if (dev_speed != _sync_dev_speed) {
+                _sync_dev_speed = dev_speed;
+                _last_change_ms = now;
+            }
+            // If the speed has not changed for a while, give up waiting
+            if (at_target_speed() || (now - _last_change_ms) >= timeout_ms) {
+                if (_debug > 1) {
+                    log_info("Synced speed to " << int(_sync_dev_speed));
                 }
-            } else {
-                last_change_ticks = xTaskGetTickCount();
-                prev_sync_speed   = _sync_dev_speed;
+                _syncing = _waiting = false;
+                return WaitStatus::Ready;
             }
         }
-        _last_override_value = sys.spindle_speed_ovr();
-        _current_speed       = speed;
-        if (_debug > 1) {
-            log_info("Synced speed to " << int(dev_speed));
+        if ((get_ms() - _last_report_ms) >= timeout_ms) {
+            log_error(name() << ": spindle did not reach device units " << _target_dev_speed << ". Reported value is " << _sync_dev_speed);
+            _syncing = _waiting = false;
+            return WaitStatus::Failed;
         }
-
-        _syncing = false;
+        return WaitStatus::Waiting;
     }
 
     void IRAM_ATTR VFDSpindle::setSpeedfromISR(uint32_t dev_speed) {

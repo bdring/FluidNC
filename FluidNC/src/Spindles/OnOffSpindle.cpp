@@ -45,7 +45,7 @@ namespace Spindles {
         }
         set_output(dev_speed);
         set_enable(state != SpindleState::Disable);
-        spindleDelay(state, speed);
+        startDelay(state, speed);
     }
 
     void IRAM_ATTR OnOff::set_output(uint32_t dev_speed) {

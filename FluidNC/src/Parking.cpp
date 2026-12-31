@@ -3,6 +3,7 @@
 
 #include "Parking.h"
 #include "System.h"                 // sys
+#include "Protocol.h"               // protocol_wait_spindle_suspended
 #include "Stepper.h"                // Stepper::
 #include "Machine/MachineConfig.h"  // config
 #include "Spindles/Spindle.h"       // spindle
@@ -113,6 +114,7 @@ void Parking::park(bool restart) {
 
         log_debug("Spin down");
         spindle->spinDown();
+        protocol_wait_spindle_suspended(false);
         gc_ovr_changed();
 
         // Execute fast parking retract motion to parking target location.
@@ -127,11 +129,15 @@ void Parking::park(bool restart) {
         // Parking motion not possible. Just disable the spindle and coolant.
         // NOTE: Laser mode does not start a parking motion to ensure the laser stops immediately.
         spindle->spinDown();
+        protocol_wait_spindle_suspended(false);
         config->_coolant->off();
         gc_ovr_changed();
     }
 }
-void Parking::unpark(bool restart) {
+void Parking::unpark() {
+    // The door can reopen during any of the steps below, so check each time
+    auto reopened = []() { return bool(sys.suspend().bit.restartRetract); };
+
     // Execute fast restore motion to the pull-out position. Parking requires homing enabled.
     // NOTE: State is will remain DOOR, until the de-energizing and retract is complete.
     if (can_park()) {
@@ -147,7 +153,7 @@ void Parking::unpark(bool restart) {
     // Delayed Tasks: Restart spindle and coolant, delay to power-up, then resume cycle.
     if (gc_state.modal.spindle != SpindleState::Disable) {
         // Block if safety door re-opened during prior restore actions.
-        if (!restart) {
+        if (!reopened()) {
             if (spindle->isRateAdjusted()) {
                 // When in laser mode, defer turn on until cycle starts
                 sys.step_control.updateSpindleSpeed = true;
@@ -155,12 +161,15 @@ void Parking::unpark(bool restart) {
                 log_debug("Spin up");
                 restore_spindle();
                 gc_ovr_changed();
+                if (!protocol_wait_spindle_suspended(true)) {
+                    return;
+                }
             }
         }
     }
     if (gc_state.modal.coolant.Flood || gc_state.modal.coolant.Mist) {
         // Block if safety door re-opened during prior restore actions.
-        if (!restart) {
+        if (!reopened()) {
             restore_coolant();
             gc_ovr_changed();
         }
@@ -169,7 +178,7 @@ void Parking::unpark(bool restart) {
     // Execute slow plunge motion from pull-out position to resume position.
     if (can_park()) {
         // Block if safety door re-opened during prior restore actions.
-        if (!restart) {
+        if (!reopened()) {
             log_debug("Parking restore original state");
             // Whether or not a retraction happened, returning to the original
             // position should be valid, whether it moves or not.

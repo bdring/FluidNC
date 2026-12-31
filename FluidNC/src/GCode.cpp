@@ -282,6 +282,27 @@ static std::optional<ModalSnapshot> get_saved_modal() {
     return saved;
 }
 
+// Changes the spindle and waits until it gets there.  Returns false if a reset
+// or alarm intervened, in which case the caller must not touch the modal state,
+// because the reset has already initialized it.
+static bool gc_set_spindle(SpindleState state, SpindleSpeed output_speed, SpindleSpeed modal_speed) {
+    protocol_buffer_synchronize();
+    // Let an earlier change, such as the stop from a reset, finish first.  A VFD
+    // discards queued commands when it handles a stop.
+    if (!protocol_wait_spindle()) {
+        return false;
+    }
+    spindle->setState(state, output_speed);
+    if (sys.abort()) {
+        return false;
+    }
+    // Before waiting, so a hold, door or override during the wait sees the new state
+    gc_state.modal.spindle = state;
+    gc_state.spindle_speed = modal_speed;
+    gc_ovr_changed();
+    return protocol_wait_spindle();
+}
+
 static void set_saved_modal(const std::optional<ModalSnapshot>& saved) {
     if (!Job::set_saved_modal(saved)) {
         base_saved_modal = saved;
@@ -290,7 +311,7 @@ static void set_saved_modal(const std::optional<ModalSnapshot>& saved) {
 
 // Applies saved modal state with the same side effects that the
 // corresponding G/M codes have.  Motion mode is not restored.
-static void restore_modal_state(const ModalSnapshot& saved) {
+static bool restore_modal_state(const ModalSnapshot& saved) {
     const auto& m     = saved.modal;
     bool        check = state_is(State::CheckMode);
 
@@ -309,8 +330,9 @@ static void restore_modal_state(const ModalSnapshot& saved) {
             bool feed_motion = gc_state.modal.motion == Motion::Linear || gc_state.modal.motion == Motion::CwArc ||
                                gc_state.modal.motion == Motion::CcwArc;
             bool laser_off   = spindle->isRateAdjusted() && !feed_motion;
-            protocol_buffer_synchronize();
-            spindle->setState(m.spindle, laser_off ? 0 : (uint32_t)saved.spindle_speed);
+            if (!gc_set_spindle(m.spindle, laser_off ? 0 : (uint32_t)saved.spindle_speed, saved.spindle_speed)) {
+                return false;
+            }
         }
         gc_ovr_changed();
     }
@@ -354,6 +376,7 @@ static void restore_modal_state(const ModalSnapshot& saved) {
         coords[gc_state.modal.coord_select]->get(gc_state.coord_system);
         gc_wco_changed();
     }
+    return true;
 }
 
 static Error gc_modal_state(ModalStateOp op) {
@@ -379,8 +402,7 @@ static Error gc_modal_state(ModalStateOp op) {
             if (!saved) {
                 return Error::GcodeNoSavedModalState;
             }
-            restore_modal_state(*saved);
-            return Error::Ok;
+            return restore_modal_state(*saved) ? Error::Ok : Error::Reset;
         }
         default:
             return Error::Ok;
@@ -1809,6 +1831,12 @@ Error gc_execute_line(const char* input_line, Channel& channel) {
         if (!(gc_block.non_modal_command == NonModal::AbsoluteOverride || gc_block.non_modal_command == NonModal::NoAction)) {
             return Error::InvalidJogCommand;
         }
+        // A jog that had to wait for the spindle could not be cancelled, because jog
+        // cancel only works in Jog state, and it would start unexpectedly later.
+        if (spindle->waiting() && !state_is(State::CheckMode)) {
+            log_info("Jog rejected; waiting for the spindle");
+            return Error::IdleError;
+        }
         // Initialize planner data to current spindle and coolant modal state.
         pl_data->spindle_speed  = gc_state.spindle_speed;
         pl_data->spindle        = gc_state.modal.spindle;
@@ -1872,9 +1900,9 @@ Error gc_execute_line(const char* input_line, Channel& channel) {
     // [4. Set spindle speed ]:
     if ((gc_state.spindle_speed != gc_block.values.s) || syncLaser) {
         if (gc_state.modal.spindle != SpindleState::Disable && !laserIsMotion && !state_is(State::CheckMode)) {
-            protocol_buffer_synchronize();
-            spindle->setState(gc_state.modal.spindle, disableLaser ? 0 : (uint32_t)gc_block.values.s);
-            gc_ovr_changed();
+            if (!gc_set_spindle(gc_state.modal.spindle, disableLaser ? 0 : (uint32_t)gc_block.values.s, gc_block.values.s)) {
+                return deferred_err(Error::Reset);
+            }
         }
         gc_state.spindle_speed = gc_block.values.s;  // Update spindle speed state.
     }
@@ -1892,6 +1920,9 @@ Error gc_execute_line(const char* input_line, Channel& channel) {
 
             Spindles::Spindle::switchSpindle(
                 gc_state.selected_tool, Spindles::SpindleFactory::objects(), spindle, stopped_spindle, new_spindle);
+            if (sys.abort() || state_is(State::Alarm) || state_is(State::Critical)) {
+                return deferred_err(Error::Reset);
+            }
             if (stopped_spindle) {
                 gc_block.modal.spindle = SpindleState::Disable;
             }
@@ -1917,6 +1948,9 @@ Error gc_execute_line(const char* input_line, Channel& channel) {
         bool new_spindle       = false;  // was the spindle changed
         protocol_buffer_synchronize();   // wait for motion in buffer to finish
         Spindles::Spindle::switchSpindle(gc_state.selected_tool, Spindles::SpindleFactory::objects(), spindle, stopped_spindle, new_spindle);
+        if (sys.abort() || state_is(State::Alarm) || state_is(State::Critical)) {
+            return deferred_err(Error::Reset);
+        }
         if (stopped_spindle) {
             gc_block.modal.spindle = SpindleState::Disable;
         }
@@ -1935,8 +1969,9 @@ Error gc_execute_line(const char* input_line, Channel& channel) {
         // NOTE: All spindle state changes are synced, even in laser mode. Also, pl_data,
         // rather than gc_state, is used to manage laser state for non-laser motions.
         if (!state_is(State::CheckMode)) {
-            protocol_buffer_synchronize();
-            spindle->setState(gc_block.modal.spindle, (uint32_t)pl_data->spindle_speed);
+            if (!gc_set_spindle(gc_block.modal.spindle, (uint32_t)pl_data->spindle_speed, gc_state.spindle_speed)) {
+                return deferred_err(Error::Reset);
+            }
         }
         gc_ovr_changed();
         gc_state.modal.spindle = gc_block.modal.spindle;
@@ -2225,6 +2260,9 @@ Error gc_execute_line(const char* input_line, Channel& channel) {
                 spindle->spinDown();
                 config->_coolant->off();
                 gc_ovr_changed();
+                if (!protocol_wait_spindle()) {
+                    return deferred_err(Error::Reset);
+                }
             }
             report_feedback_message(Message::ProgramEnd);
             break;
