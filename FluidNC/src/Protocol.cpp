@@ -824,11 +824,11 @@ void protocol_do_motion_cancel() {
         case State::Alarm:
         case State::ConfigAlarm:
         case State::CheckMode:
-            return;  // Do not set motionCancel
-
         case State::Idle:
-            protocol_hold_complete();
-            break;
+            // Nothing to cancel.  A jog can finish between the receipt of a
+            // jog cancel and this event.  Setting suspend bits here would trap
+            // protocol_exec_rt_suspend() since no cycle stop will clear them.
+            return;  // Do not set motionCancel
 
         case State::Cycle:
             protocol_start_holding();
