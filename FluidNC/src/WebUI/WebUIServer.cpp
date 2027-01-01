@@ -32,6 +32,7 @@
 #include "WebClient.h"
 
 #include "Protocol.h"  // protocol_send_event
+#include "System.h"     // inMotionState()
 #include "FluidPath.h"
 #include "JSONEncoder.h"
 
@@ -282,8 +283,9 @@ namespace WebUI {
     uint8_t           WebUI_Server::_nb_ip = 0;
     const int         MAX_AUTH_IP          = 10;
 #endif
-    FileStream* WebUI_Server::_uploadFile = nullptr;
-    uint32_t    WebUI_Server::_uploadGeneration = 0;
+    FileStream*            WebUI_Server::_uploadFile = nullptr;
+    AsyncWebServerRequest* WebUI_Server::_rejectedUpload = nullptr;
+    uint32_t               WebUI_Server::_uploadGeneration = 0;
     std::string WebUI_Server::_uploadPath = "";  // Store upload directory path for listing
     uintmax_t   WebUI_Server::_uploadBudget     = UINTMAX_MAX;
     uintmax_t   WebUI_Server::_uploadWritten    = 0;
@@ -1219,6 +1221,9 @@ namespace WebUI {
 
     //Web Update handler
     void WebUI_Server::handleUpdate(AsyncWebServerRequest* request) {
+        if (rejectMotionUpload(request)) {
+            return;
+        }
         AuthenticationLevel auth_level = is_authenticated();
         if (auth_level != AuthenticationLevel::LEVEL_ADMIN) {
             _upload_status = UploadStatus::NONE;
@@ -1250,6 +1255,16 @@ namespace WebUI {
             sendAuthFailed(request);
             //pushError(request, ESP_ERROR_AUTHENTICATION, "Upload rejected", 401);
         } else {
+            if (inMotionState()) {
+                if (_upload_status == UploadStatus::ONGOING) {
+                    Update.abort();
+                }
+                _upload_status   = UploadStatus::FAILED;
+                _rejectedUpload = request;
+                log_info("Update rejected - motion active");
+                return;
+            }
+
             //Upload start
             //**************
             if (!index) {  //upload.status == UPLOAD_FILE_START) {
@@ -1439,14 +1454,37 @@ namespace WebUI {
     }
 
     void WebUI_Server::handle_direct_SDFileList(AsyncWebServerRequest* request) {
+        if (rejectMotionUpload(request)) {
+            return;
+        }
         handleFileOps(request, SDVolume);
     }
     void WebUI_Server::handleFileList(AsyncWebServerRequest* request) {
+        if (rejectMotionUpload(request)) {
+            return;
+        }
         handleFileOps(request, LocalFS);
+    }
+
+    bool WebUI_Server::rejectMotionUpload(AsyncWebServerRequest* request) {
+        if (_rejectedUpload != request) {
+            return false;
+        }
+        _rejectedUpload = nullptr;
+        _upload_status = UploadStatus::NONE;
+        request->send(503, "text/plain", "Try again when not moving\n");
+        return true;
     }
 
     // File upload
     void WebUI_Server::uploadStart(AsyncWebServerRequest* request, const char* filename, uintmax_t filesize, const Volume& fs) {
+        if (inMotionState()) {
+            _upload_status   = UploadStatus::FAILED;
+            _rejectedUpload = request;
+            log_info("Upload rejected - motion active");
+            return;
+        }
+
         std::error_code ec;
 
         // An upload that never finished leaves its file open.  The onDisconnect
@@ -1589,20 +1627,11 @@ namespace WebUI {
                         return;  // already finished, or superseded by a later upload
                     }
                     log_info("Upload aborted - discarding partial file");
-                    // Hold the FluidPath, not a sliced std::filesystem::path:
-                    // it carries the SD mount, and deleting the stream can
-                    // otherwise unmount the card before remove() runs, leaving
-                    // the partial file exactly where it was meant to be removed.
-                    FluidPath filepath = _uploadFile->fpath();
-                    delete _uploadFile;
-                    _uploadFile    = nullptr;
                     _upload_status = UploadStatus::FAILED;
                     _uploadPath.clear();
-                    // A half-written file is worse than none, particularly for
-                    // GCode, so drop it as uploadCheck() would have.
-                    std::error_code ec;
-                    stdfs::remove(filepath, ec);
-                    HashFS::delete_file(filepath);
+                    // If motion is active, discardUploadFile() defers the
+                    // close/remove; the next upload reclaims the stranded file.
+                    discardUploadFile();
                 });
             } catch (const ErrorException& err) {
                 _uploadFile    = nullptr;
@@ -1622,6 +1651,13 @@ namespace WebUI {
     static constexpr uint32_t UPLOAD_YIELD_INTERVAL_MS = 20;
 
     void WebUI_Server::uploadWrite(AsyncWebServerRequest* request, uint8_t* buffer, size_t length) {
+        if (inMotionState()) {
+            _upload_status   = UploadStatus::FAILED;
+            _rejectedUpload = request;
+            log_info("Upload failed - motion active");
+            return;
+        }
+
         static uint32_t last_yield = 0;
         uint32_t        now        = millis();
         if ((uint32_t)(now - last_yield) >= UPLOAD_YIELD_INTERVAL_MS) {
@@ -1654,6 +1690,13 @@ namespace WebUI {
     }
 
     void WebUI_Server::uploadEnd(AsyncWebServerRequest* request, uintmax_t filesize) {
+        if (inMotionState()) {
+            _upload_status   = UploadStatus::FAILED;
+            _rejectedUpload = request;
+            log_info("Upload failed - motion active");
+            return;
+        }
+
         //if file is open close it
         if (_uploadFile) {
             //            delete _uploadFile;
@@ -1730,15 +1773,17 @@ namespace WebUI {
     void WebUI_Server::uploadStop() {
         _upload_status = UploadStatus::FAILED;
         _uploadPath.clear();  // Clear stored upload path on failure
-        if (_uploadFile) {
+        if (_uploadFile && !inMotionState()) {
             log_info("Upload cancelled");
             discardUploadFile();
         }
     }
     void WebUI_Server::uploadCheck(AsyncWebServerRequest* request) {
         if (_upload_status == UploadStatus::FAILED) {
-            cancelUpload(request);
-            if (_uploadFile) {
+            if (_rejectedUpload != request) {
+                cancelUpload(request);
+            }
+            if (_uploadFile && !inMotionState()) {
                 discardUploadFile();
             }
         }
@@ -1750,6 +1795,15 @@ namespace WebUI {
     // can otherwise drop the last reference and unmount the card before
     // remove() runs, leaving the file where it was meant to be removed.
     void WebUI_Server::discardUploadFile() {
+        if (!_uploadFile) {
+            _upload_status = UploadStatus::FAILED;
+            return;
+        }
+        if (inMotionState()) {
+            _upload_status = UploadStatus::FAILED;
+            return;
+        }
+
         FluidPath filepath = _uploadFile->fpath();
         delete _uploadFile;
         _uploadFile = nullptr;
